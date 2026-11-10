@@ -297,21 +297,27 @@ final class SettingsState: ObservableObject {
         for removed in previousIDs.subtracting(currentIDs) { setProviderResult(nil, for: removed) }
     }
 
-    func saveSettings(_ newSettings: AppSettings) {
+    @discardableResult
+    func saveSettings(_ newSettings: AppSettings) -> Bool {
         let actionID = ActionID.saveSettings
-        guard !admissionClosed, !isActionLoading(actionID) else { return }
+        guard !admissionClosed, !isActionLoading(actionID) else { return false }
         emit(actionID, .loading, "Saving settings", "Applying the latest preferences...")
-        guard !admissionClosed else { return }
+        guard !admissionClosed else { return false }
         var next = newSettings
         next.compactMode = next.floatingAssistantDisplayMode == .compact
         if next.highContrastFloatingPanel { next.floatingWindowOpacity = max(next.floatingWindowOpacity, 0.65) }
         do {
+            next = try next.validatedForLiveUse()
             settings = next
-            guard !admissionClosed else { return }
+            guard !admissionClosed else { return false }
             try repository.saveSettings(next)
             refreshApplication()
             emit(actionID, .success, "Settings saved", "Your settings were applied.")
-        } catch { fail(actionID, "Save failed", "Could not save settings: \(error.localizedDescription)") }
+            return true
+        } catch {
+            fail(actionID, "Save failed", "Could not save settings: \(error.localizedDescription)")
+            return false
+        }
     }
 
     func saveAPIKey(_ apiKey: String) {
@@ -334,6 +340,9 @@ final class SettingsState: ObservableObject {
     func saveAPIKey(_ apiKey: String, for provider: LLMProviderConfiguration) {
         let id = ActionID.provider(ActionID.providerSaveKey, provider.id)
         guard !admissionClosed, !isActionLoading(id) else { return }
+        var provider = provider
+        do { provider = try provider.validatedForLiveUse() }
+        catch { fail(id, "Key save failed", Self.userFacing(error)); return }
         guard let account = provider.apiKeyAccount else {
             setConnectionResult("\(provider.name) does not require an API key.")
             emit(id, .info, "No key needed", "\(provider.name) does not require an API key.")
@@ -353,11 +362,22 @@ final class SettingsState: ObservableObject {
         } catch { fail(id, "Key save failed", "Could not save API key: \(error.localizedDescription)") }
     }
 
-    func saveEmbeddingAPIKey(_ apiKey: String, account: String) {
+    func saveEmbeddingAPIKey(_ apiKey: String, account requestedAccount: String? = nil) {
         let id = ActionID.saveEmbeddingKey
         guard !admissionClosed, !isActionLoading(id) else { return }
-        let account = account.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !account.isEmpty else { fail(id, "Key save failed", "Embedding API key account is missing."); return }
+        let account: String
+        do {
+            let validated = try settings.validatedForLiveUse()
+            guard validated.embeddingProviderKind == .openAICompatibleCloud || validated.embeddingProviderKind == .customCloud else {
+                fail(id, "Key save failed", "Select a cloud embedding provider before saving its key.")
+                return
+            }
+            account = validated.embeddingApiKeyAccount
+            guard requestedAccount == nil || requestedAccount == account else {
+                fail(id, "Key save failed", "The embedding credential does not match the selected endpoint.")
+                return
+            }
+        } catch { fail(id, "Key save failed", Self.userFacing(error)); return }
         emit(id, .loading, "Saving securely", "Saving the embedding provider key without displaying it.")
         guard !admissionClosed else { return }
         do {
@@ -403,6 +423,7 @@ final class SettingsState: ObservableObject {
         emit(id, .loading, "Saving provider", "Saving \(provider.name) configuration...")
         guard !admissionClosed else { return }
         do {
+            let provider = try provider.validatedForLiveUse()
             if currentTest?.providerID == provider.id { cancelProviderTest() }
             cancelStatusRefresh()
             guard !admissionClosed else { return }
@@ -435,6 +456,7 @@ final class SettingsState: ObservableObject {
         emit(id, .loading, "Switching provider", "Setting \(provider.name) for realtime answers...")
         guard !admissionClosed else { return }
         do {
+            let provider = try provider.validatedForLiveUse()
             try repository.setActiveRealtimeProvider(id: provider.id)
             refreshApplication()
             emit(id, .success, "Provider switched", "\(provider.name) is now used for realtime answers.")
@@ -454,6 +476,7 @@ final class SettingsState: ObservableObject {
         if let model { updated.model = model }
         guard !admissionClosed else { return }
         do {
+            updated = try updated.validatedForLiveUse()
             if updated.kind == .ollamaLocal {
                 switchFailure(id, "Local providers are disabled. Please choose DeepSeek or another API provider.")
                 return
@@ -486,6 +509,7 @@ final class SettingsState: ObservableObject {
         emit(id, .loading, "Saving recap provider", "Setting \(provider.name) for full answers and recaps...")
         guard !admissionClosed else { return }
         do {
+            let provider = try provider.validatedForLiveUse()
             try repository.setActiveRecapProvider(id: provider.id)
             refreshApplication()
             emit(id, .success, "Recap provider saved", "\(provider.name) is now used for recaps.")
@@ -526,6 +550,9 @@ final class SettingsState: ObservableObject {
 
     private func startProviderTest(_ provider: LLMProviderConfiguration, actionID: String, deepSeek: Bool) {
         guard !admissionClosed, !isActionLoading(actionID) else { return }
+        var provider = provider
+        do { provider = try provider.validatedForLiveUse() }
+        catch { fail(actionID, "Provider test failed", Self.userFacing(error)); return }
         let stored: LLMProviderConfiguration?
         do {
             stored = try repository.providerConfiguration(id: provider.id)

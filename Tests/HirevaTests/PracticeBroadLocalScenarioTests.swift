@@ -129,7 +129,7 @@ struct PracticeBroadLocalScenarioTests {
             let app = scene.app
             app.answerProviderModeOverride = .localQwenPrimary
             let base = model == "qwen3.5:9b-q4_K_M"
-                ? OllamaQwenProvider(baseURL: URL(string: "http://127.0.0.1:11535")!) : OllamaQwenProvider()
+                ? OllamaQwenProvider(testingBaseURL: URL(string: "http://127.0.0.1:11535")!) : OllamaQwenProvider()
             let capture = SyntheticCaptureProvider(suffix: "broad-" + groupID, expectedSourceEvidence: "", base: base)
             let requestBudget = requestLimit.map { PracticeSubsetRequestBudget(base: capture, limit: $0) }
             if let requestBudget { app.localLLMProviderOverride = requestBudget }

@@ -959,10 +959,10 @@ private func verificationWorkerConfiguration(root: URL) throws -> HirevaVerifica
     let scenario = root.appendingPathComponent("verification-owned-scenario.json")
     try #"{"synthetic":true,"runID":"owned-worker-test","manualUI":true,"requiresLocalASR":true}"#
         .write(to: scenario, atomically: true, encoding: .utf8)
-    return .init(runID: "owned-worker-test", scenarioURL: scenario, outputDirectory: output,
-        applicationSupportDirectory: root, localModelsDirectory: nil,
-        userDefaultsSuiteName: "com.langcheng.Hireva.tests.verification-workers.\(UUID().uuidString)",
-        controlledAudioProcessID: nil, controlledAudioBundleIdentifier: nil)
+    let environment = try reviewedSyntheticVerificationEnvironment([
+        "HIREVA_VERIFICATION_MODE": "1", "HIREVA_VERIFICATION_SCENARIO_PATH": scenario.path,
+        "HIREVA_VERIFICATION_OUTPUT_ROOT": output.path, "HIREVA_VERIFICATION_APP_SUPPORT_DIR": root.path])
+    return try #require(HirevaVerificationConfiguration.load(environment: environment, bundleSourceRoot: nil))
 }
 @MainActor
 private final class VerificationFirstBufferRuntime: ParakeetRuntimeClient {

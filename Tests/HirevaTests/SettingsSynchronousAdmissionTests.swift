@@ -97,7 +97,7 @@ private final class SettingsSynchronousFixture {
     let target: LLMProviderConfiguration
     let updatedTarget: LLMProviderConfiguration
     let nextSettings: AppSettings
-    let embeddingAccount = "synthetic.settings-admission.embedding"
+    let embeddingAccount: String
     let nextKey = "sk-synthetic-next-admission-only"
     var closeAt: ClosurePoint?
     private(set) var didClose = false
@@ -117,7 +117,7 @@ private final class SettingsSynchronousFixture {
         target.name = "Synthetic independent provider"
         target.baseURL = "https://synthetic-settings-admission.test/v1"
         target.model = "synthetic-original-model"
-        target.apiKeyAccount = "synthetic.settings-admission.provider.\(target.id.uuidString)"
+        target = try target.validatedForLiveUse()
         target.isDefaultForRealtime = false
         target.isDefaultForRecap = false
         self.target = target
@@ -127,6 +127,10 @@ private final class SettingsSynchronousFixture {
         updatedTarget = next
         try repository.saveProviderConfiguration(target)
         var settings = AppSettings.default
+        settings.embeddingProviderKind = .customCloud
+        settings.embeddingBaseURL = "https://synthetic-settings-admission.test/v1"
+        settings = try settings.validatedForLiveUse()
+        embeddingAccount = settings.embeddingApiKeyAccount
         settings.floatingWindowOpacity = 0.73
         try repository.saveSettings(settings)
         settings.floatingWindowOpacity = 0.91

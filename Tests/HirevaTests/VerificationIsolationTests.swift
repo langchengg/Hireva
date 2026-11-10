@@ -11,7 +11,8 @@ struct VerificationIsolationTests {
         defer { fixture.remove() }
         let scenario = URL(fileURLWithPath: try #require(fixture.environment["HIREVA_VERIFICATION_SCENARIO_PATH"]))
         try #"{"synthetic":true,"runID":"pcm-file-test","retainNativePCM":true,"controlledAudioProcessID":12345,"controlledAudioBundleIdentifier":"synthetic.owned.player"}"#.write(to: scenario, atomically: true, encoding: .utf8)
-        let configuration = try #require(HirevaVerificationConfiguration.load(environment: fixture.environment, bundleSourceRoot: nil))
+        let environment = try reviewedSyntheticVerificationEnvironment(fixture.environment)
+        let configuration = try #require(HirevaVerificationConfiguration.load(environment: environment, bundleSourceRoot: nil))
         let consent = PersistenceConsent()
         let ticket = consent.ticket()
         let capture: AudioCaptureMode = boundary == "microphone" ? .microphoneOnly : boundary == "combined" ? .microphoneAndSystem : .systemAudioOnly
@@ -70,7 +71,8 @@ struct VerificationIsolationTests {
         for owner in [false, true] {
             let identity = owner ? ",\"controlledAudioProcessID\":12345,\"controlledAudioBundleIdentifier\":\"synthetic.owned.player\"" : ""
             try "{\"synthetic\":true,\"runID\":\"pcm-isolation-test\"\(identity)\(field)}".write(to: scenario, atomically: true, encoding: .utf8)
-            let configuration = HirevaVerificationConfiguration.load(environment: fixture.environment, bundleSourceRoot: nil)
+            let environment = try reviewedSyntheticVerificationEnvironment(fixture.environment)
+            let configuration = HirevaVerificationConfiguration.load(environment: environment, bundleSourceRoot: nil)
             let valid = value == "absent" || value == "false" || (value == "true" && owner)
             #expect((configuration != nil) == valid)
             if valid { #expect(configuration?.retainNativePCM == (value == "true")) }
@@ -293,10 +295,10 @@ struct VerificationIsolationTests {
             let scenario = root.appendingPathComponent("scenario.json")
             try #"{"synthetic":true,"runID":"credential-isolation-test"}"#.write(to: scenario,
                 atomically: true, encoding: .utf8)
-            environment = ["HIREVA_VERIFICATION_MODE": "1",
+            environment = try reviewedSyntheticVerificationEnvironment(["HIREVA_VERIFICATION_MODE": "1",
                 "HIREVA_VERIFICATION_SCENARIO_PATH": scenario.path,
                 "HIREVA_VERIFICATION_APP_SUPPORT_DIR": support.path,
-                "HIREVA_VERIFICATION_OUTPUT_ROOT": output.path]
+                "HIREVA_VERIFICATION_OUTPUT_ROOT": output.path])
         }
 
         func remove() { try? FileManager.default.removeItem(at: root) }

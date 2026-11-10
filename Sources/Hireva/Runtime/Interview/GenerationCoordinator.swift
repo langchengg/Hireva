@@ -2046,11 +2046,19 @@ final class GenerationCoordinator: ObservableObject {
         operation: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         try Task.checkCancellation()
+        // Virtual fixtures own their own time domain; real deadlines also reject
+        // a late operation when the timer child has not yet been scheduled.
+        let deadline = delayProvider is RealDelayProvider
+            ? ContinuousClock.now.advanced(by: .seconds(max(seconds, 0))) : nil
         return try await withThrowingTaskGroup(of: T.self) { group in
             defer { group.cancelAll() }
             group.addTask {
                 let value = try await operation()
                 try Task.checkCancellation()
+                if let deadline, ContinuousClock.now >= deadline {
+                    throw NSError(domain: "TimeoutDomain", code: 1,
+                        userInfo: [NSLocalizedDescriptionKey: "Request timed out after \(seconds)s"])
+                }
                 return value
             }
             group.addTask {

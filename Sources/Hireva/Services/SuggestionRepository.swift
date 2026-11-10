@@ -76,7 +76,7 @@ final class SuggestionRepository: Sendable {
                 question.providerBaseURL,
                 question.latencyMS,
                 question.isLocal,
-                question.rawJSON,
+                nil as String?, // Raw provider payloads are never durable.
                 DateCoding.string(from: question.createdAt)
             ]
         )
@@ -274,7 +274,7 @@ final class SuggestionRepository: Sendable {
                     card.answerIntent?.rawValue,
                     card.promptQuestionText,
                     card.promptTokenEstimate,
-                    card.promptContextPreview,
+                    nil as String?, // Prompt evidence previews are never durable.
                     card.mismatchReason,
                     card.strategy,
                     card.sayFirst,
@@ -291,7 +291,7 @@ final class SuggestionRepository: Sendable {
                     card.providerBaseURL,
                     card.latencyMS,
                     card.isLocal,
-                    card.rawJSON,
+                    nil as String?, // Raw provider payloads are never durable.
                     incomingCreatedAt,
                     card.sayFirstSource,
                     card.stageATimedOut == true ? 1 : 0,
@@ -411,15 +411,15 @@ final class SuggestionRepository: Sendable {
                         chunk.documentID,
                         chunk.documentType.rawValue,
                         chunk.chunkIndex,
-                        chunk.contentPreview,
-                        chunk.fullContent,
-                        JSONParsing.jsonString(chunk.keywords),
+                        "",
+                        "",
+                        "[]",
                         chunk.score,
                         chunk.keywordOverlapCount,
                         chunk.contentOverlapCount,
                         chunk.rank,
                         chunk.isIncludedInPrompt ? 1 : 0,
-                        chunk.sectionTitle,
+                        nil as String?,
                         chunk.wordCount,
                         chunk.semanticScore,
                         chunk.keywordScoreNormalized,
@@ -440,8 +440,6 @@ final class SuggestionRepository: Sendable {
                 arguments: [suggestionCardID]
             ).map { row in
                 let typeString: String = row["document_type"]
-                let keywordsString: String = row["keywords_json"]
-                let keywords = JSONParsing.decodeArray(String.self, from: keywordsString)
                 
                 let semanticScore: Double? = row["semantic_score"]
                 let keywordScoreNormalized: Double? = row["keyword_score_normalized"]
@@ -453,15 +451,15 @@ final class SuggestionRepository: Sendable {
                     documentID: row["document_id"],
                     documentType: DocumentType(rawValue: typeString) ?? .cv,
                     chunkIndex: row["chunk_index"],
-                    contentPreview: row["content_preview"],
-                    fullContent: row["full_content"],
-                    keywords: keywords,
+                    contentPreview: "",
+                    fullContent: "",
+                    keywords: [],
                     score: row["score"],
                     keywordOverlapCount: row["keyword_overlap_count"] ?? 0,
                     contentOverlapCount: row["content_overlap_count"] ?? 0,
                     rank: row["rank"],
                     isIncludedInPrompt: (row["is_included"] as Int) != 0,
-                    sectionTitle: row["section_title"],
+                    sectionTitle: nil,
                     wordCount: row["word_count"],
                     semanticScore: semanticScore,
                     keywordScoreNormalized: keywordScoreNormalized,
@@ -538,7 +536,7 @@ final class SuggestionRepository: Sendable {
             providerBaseURL: row["provider_base_url"],
             latencyMS: row["latency_ms"],
             isLocal: row["is_local"],
-            rawJSON: row["raw_json"],
+            rawJSON: nil,
             createdAt: DateCoding.date(from: row["created_at"]),
             taskDescriptor: (row["task_descriptor_json"] as Data?).flatMap { try? JSONDecoder().decode(InterviewTaskDescriptor.self, from: $0) }
         )
@@ -573,7 +571,7 @@ final class SuggestionRepository: Sendable {
             providerBaseURL: row["provider_base_url"],
             latencyMS: row["latency_ms"],
             isLocal: row["is_local"],
-            rawJSON: row["raw_json"],
+            rawJSON: nil,
             createdAt: DateCoding.date(from: row["created_at"]),
             questionText: row["question_text"],
             transcriptSegmentID: row["transcript_segment_id"],
@@ -595,7 +593,7 @@ final class SuggestionRepository: Sendable {
             ragChunkIntents: ragChunkIntentRawValues.compactMap(AnswerRelevanceIntent.init(rawValue:)),
             firstQuestionSuppressedReason: row["first_question_suppressed_reason"],
             promptTokenEstimate: row["prompt_token_estimate"],
-            promptContextPreview: row["prompt_context_preview"],
+            promptContextPreview: nil,
             mismatchReason: row["mismatch_reason"],
             questionDecision: (row["question_decision_json"] as Data?).flatMap { try? JSONDecoder().decode(InterviewQuestionDecision.self, from: $0) },
             sayFirstSource: row["say_first_source"],

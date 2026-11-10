@@ -3,6 +3,7 @@
 // focused question. It must not change continuous audio mode routing, automatic
 // detection rules, or provider/keychain behavior.
 
+import AVFoundation
 import Foundation
 
 extension AppState {

@@ -76,7 +76,7 @@ struct OllamaQwenProviderTests {
                 intent: question.intent, strategy: question.answerStrategy)
         }
         let base = model == "qwen3.5:9b-q4_K_M"
-            ? OllamaQwenProvider(baseURL: URL(string: "http://127.0.0.1:11535")!) : OllamaQwenProvider()
+            ? OllamaQwenProvider(testingBaseURL: URL(string: "http://127.0.0.1:11535")!) : OllamaQwenProvider()
         let capture = SyntheticCaptureProvider(suffix: "technical-answer", base: base, artifactDirectory: artifacts)
         do {
             let finished = try await runtime.appState.finishWithLocalQwenAnswer(question: question, session: runtime.session,
@@ -184,6 +184,36 @@ struct OllamaQwenProviderTests {
             httpStatusCode: 503
         )
         #expect(category == .providerHTTPError)
+    }
+
+    @Test
+    func ollamaProviderErrorPayloadDoesNotCrossThePresentationBoundary() throws {
+        let privateCanary = "CANDIDATE-CV-CANARY-/Users/synthetic-private/cv.txt?token=synthetic-secret"
+        var accumulator = OllamaResponseAccumulator(schema: .chatMessageContent)
+
+        do {
+            _ = try accumulator.ingest(#"{"error":"\#(privateCanary)"}"#)
+            Issue.record("Expected the provider error event to fail")
+        } catch let error as OllamaQwenProviderError {
+            #expect(error.category == .providerHTTPError)
+            #expect(error.errorDescription == "Local Ollama request failed (provider_http_error).")
+            #expect(error.localizedDescription.contains(privateCanary) == false)
+            #expect(String(describing: error).contains(privateCanary) == false)
+        }
+    }
+
+    @Test
+    func ollamaErrorsCarryOnlyClosedCategoriesAndFixedCopy() {
+        let cases: [(OllamaQwenProviderError, String)] = [
+            (.modelNotReady, "The selected Ollama model is not installed."),
+            (.invalidResponse, "Ollama returned an invalid response (response_schema_mismatch)."),
+            (.categorized(.providerHTTPError), "Local Ollama request failed (provider_http_error).")
+        ]
+
+        for (error, expectedCopy) in cases {
+            #expect(error.localizedDescription == expectedCopy)
+            #expect(error.description == expectedCopy)
+        }
     }
 
     @Test

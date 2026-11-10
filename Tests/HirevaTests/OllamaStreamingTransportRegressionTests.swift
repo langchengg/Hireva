@@ -41,7 +41,7 @@ struct OllamaStreamingTransportRegressionTests {
         let clock = ControlledGenerationWatchdogClock()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         OllamaStreamingURLProtocol.handler = { request in
             #expect(request.url?.path == "/api/generate")
             if probe.incrementChatCount() > 1 { return .json(#"{"done":true,"done_reason":"load","response":""}"#) }
@@ -49,7 +49,7 @@ struct OllamaStreamingTransportRegressionTests {
                 onStop: { stopped.continuation.yield(()) }, beforeChunks: release.stream,
                 onTaskCreated: { workers.register($0); started.continuation.yield(()) })
         }
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session)
         let pending = Task {
             try await GenerationCoordinator.withTimeout(seconds: 8, delayProvider: clock) {
                 try await provider.prepareModel(modelName: "synthetic-qwen")
@@ -89,7 +89,7 @@ struct OllamaStreamingTransportRegressionTests {
         let probe = OllamaStreamingProbe()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         OllamaStreamingURLProtocol.handler = { request in
             #expect(request.url?.path == "/api/generate")
             let ordinal = probe.incrementChatCount()
@@ -100,7 +100,7 @@ struct OllamaStreamingTransportRegressionTests {
         }
         let environment = try await HirevaTestEnvironment(prefix: "LiveModelPreparation")
         let app = environment.appState
-        app.localLLMProviderOverride = OllamaQwenProvider(baseURL: baseURL, session: session)
+        app.localLLMProviderOverride = OllamaQwenProvider(testingBaseURL: baseURL, session: session)
         app.setSelectedAnswerProviderMode(.localQwenPrimary)
         app.setSelectedQwenModelName("synthetic-qwen")
         app.setSelectedASRProvider(.appleSpeech)
@@ -167,7 +167,7 @@ struct OllamaStreamingTransportRegressionTests {
         let probe = OllamaStreamingProbe()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         let path = scenario.hasPrefix("generate") ? "/api/generate" : "/api/chat"
         let content = path == "/api/generate" ? #""response":"Final answer.""# : #""message":{"content":"Final answer."}"#
         OllamaStreamingURLProtocol.handler = { request in
@@ -188,7 +188,7 @@ struct OllamaStreamingTransportRegressionTests {
                 onStop: { if ordinal == 1 { stopped.withLock { $0 = true } } },
                 onTaskCreated: { workers.register($0) })
         }
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session)
         var owned: OllamaQwenProvider.OwnedAnswerStream?
         var consumer: Task<[LLMToken], Error>?
         func cleanup() async {
@@ -239,7 +239,7 @@ struct OllamaStreamingTransportRegressionTests {
         let probe = OllamaStreamingProbe()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         let path = scenario.hasPrefix("generate") ? "/api/generate" : "/api/chat"
         OllamaStreamingURLProtocol.handler = { request in
             if request.url?.path == "/api/tags" {
@@ -252,7 +252,7 @@ struct OllamaStreamingTransportRegressionTests {
                 ], finishes: false, onStop: { stopped.withLock { $0 = true } },
                 onTaskCreated: { workers.register($0) })
         }
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session)
         var owned: OllamaQwenProvider.OwnedAnswerStream?
         func cleanup() async {
             owned?.producerTask.cancel()
@@ -580,7 +580,7 @@ struct OllamaStreamingTransportRegressionTests {
         let probe = OllamaStreamingProbe()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
 
         func controlledPlan(
             lines: [String], gate: AsyncStream<Void>,
@@ -622,7 +622,7 @@ struct OllamaStreamingTransportRegressionTests {
                 return .httpError(404)
             }
         }
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session)
         var firstTask: Task<[LLMToken], Error>?
         var secondTask: Task<[LLMToken], Error>?
         var pullTask: Task<[ModelDownloadProgress], Error>?
@@ -812,7 +812,7 @@ struct OllamaStreamingTransportRegressionTests {
     }
 
     @Test
-    func pullPreservesServerErrorWithoutReportingReady() async {
+    func pullRejectsServerErrorWithoutExposingBodyOrReportingReady() async {
         let message = "下载失败 🦉"
         let provider = makeProvider { _ in .lines(["{\"error\":\"\(message)\"}"]) }
         var events: [ModelDownloadProgress] = []
@@ -821,7 +821,8 @@ struct OllamaStreamingTransportRegressionTests {
             for try await event in provider.pullModel("synthetic-qwen") { events.append(event) }
             Issue.record("Server error must fail")
         } catch {
-            #expect(error.localizedDescription == message)
+            #expect((error as? OllamaQwenProviderError) == .invalidResponse)
+            #expect(!error.localizedDescription.contains(message))
         }
 
         #expect(events.isEmpty)
@@ -938,7 +939,7 @@ struct OllamaStreamingTransportRegressionTests {
         #expect(viewModel.qwenHealth.selectedModel == "synthetic-qwen")
         await viewModel.waitForPendingOperations()
 
-        #expect(viewModel.lastError == "synthetic pull failure")
+        #expect(viewModel.lastError == OllamaQwenProviderError.invalidResponse.localizedDescription)
         #expect(!viewModel.qwenHealth.isReady)
         #expect(viewModel.qwenHealth.selectedModel == "synthetic-qwen")
         #expect(viewModel.qwenProgress == nil)
@@ -980,8 +981,8 @@ struct OllamaStreamingTransportRegressionTests {
         }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session,
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session,
             cacheNow: { Date(timeIntervalSince1970: 1_700_000_000) })
         var oldRead: Task<LocalLLMHealth, Never>?
         func cleanup() async {
@@ -1025,7 +1026,7 @@ struct OllamaStreamingTransportRegressionTests {
             let workers = OllamaControlledTransportWorkers()
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-            let session = URLSession(configuration: configuration)
+            let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
             OllamaStreamingURLProtocol.handler = { request in
                 if request.url?.path == "/api/tags" {
                     return OllamaStreamingPlan(chunks: [.init(delayNanoseconds: 0,
@@ -1038,7 +1039,7 @@ struct OllamaStreamingTransportRegressionTests {
                         .init(delayNanoseconds: 0, data: Data("{\"done\":true}\n".utf8))
                     ], onTaskCreated: { workers.register($0) })
             }
-            let provider = OllamaQwenProvider(baseURL: baseURL, session: session,
+            let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session,
                 producerExitCheckpoint: { await exit.hold($0) })
             let owner = GenerationCoordinator()
             let input = ownedOllamaInput(provider: provider, generation: "owned-exit-\(fails)", model: "synthetic-qwen")
@@ -1103,7 +1104,7 @@ struct OllamaStreamingTransportRegressionTests {
         let workers = OllamaControlledTransportWorkers()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         OllamaStreamingURLProtocol.handler = { request in
             #expect(request.url?.path == "/api/tags")
             return OllamaStreamingPlan(chunks: [.init(delayNanoseconds: 0,
@@ -1111,7 +1112,7 @@ struct OllamaStreamingTransportRegressionTests {
                 onStop: { tagsStopped.continuation.yield(()) }, beforeChunks: tagRelease.stream,
                 onTaskCreated: { task in workers.register(task); tagsStarted.continuation.yield(()) })
         }
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session)
         let owner = GenerationCoordinator()
         let input = ownedOllamaInput(provider: provider, generation: "startup-native-cancel", model: "synthetic-qwen")
         var request: Task<String, Error>?
@@ -1167,7 +1168,7 @@ struct OllamaStreamingTransportRegressionTests {
         let probe = OllamaStreamingProbe()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         OllamaStreamingURLProtocol.handler = { request in
             if request.url?.path == "/api/tags" {
                 return OllamaStreamingPlan(chunks: [.init(delayNanoseconds: 0,
@@ -1185,7 +1186,7 @@ struct OllamaStreamingTransportRegressionTests {
             ], beforeChunks: secondRelease.stream,
                 onTaskCreated: { task in workers.register(task); secondStarted.continuation.yield(()) })
         }
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session,
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session,
             producerExitCheckpoint: { await exit.hold($0) })
         let owner = GenerationCoordinator()
         let input = ownedOllamaInput(provider: provider, generation: "old-native-request", model: "synthetic-first")
@@ -1273,7 +1274,7 @@ struct OllamaStreamingTransportRegressionTests {
         let clock = ControlledGenerationWatchdogClock()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         let model = fixture.originalModel
         let tags = String(decoding: try JSONEncoder().encode(["models": [["name": model]]]), as: UTF8.self)
         let route = #"{"task":"generalKnowledge","personalEvidence":"notRequired","basis":"generalKnowledge","relation":"independent","clarification":""}"#
@@ -1293,7 +1294,7 @@ struct OllamaStreamingTransportRegressionTests {
             return OllamaStreamingPlan(chunks: [.init(delayNanoseconds: 0, data: Data(payload.utf8))],
                 onTaskCreated: { workers.register($0) })
         }
-        fixture.app.localLLMProviderOverride = OllamaQwenProvider(baseURL: baseURL, session: session,
+        fixture.app.localLLMProviderOverride = OllamaQwenProvider(testingBaseURL: baseURL, session: session,
             producerExitCheckpoint: { await exit.hold($0) })
         var roots: [Task<Void, Never>] = []
         enum ShutdownEvent: Sendable { case deadlineRegistered, completed(Bool) }
@@ -1378,7 +1379,7 @@ struct OllamaStreamingTransportRegressionTests {
         let workers = OllamaControlledTransportWorkers()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         let model = fixture.originalModel
         let tags = String(decoding: try JSONEncoder().encode(["models": [["name": model]]]), as: UTF8.self)
         OllamaStreamingURLProtocol.handler = { request in
@@ -1387,7 +1388,7 @@ struct OllamaStreamingTransportRegressionTests {
                 onStop: { tagsStopped.continuation.yield(()) }, beforeChunks: tagsRelease.stream,
                 onTaskCreated: { task in workers.register(task); tagsStarted.continuation.yield(()) })
         }
-        fixture.app.localLLMProviderOverride = OllamaQwenProvider(baseURL: baseURL, session: session)
+        fixture.app.localLLMProviderOverride = OllamaQwenProvider(testingBaseURL: baseURL, session: session)
         var roots: [Task<Void, Never>] = []
         func cleanup() async {
             tagsRelease.continuation.finish()
@@ -1453,7 +1454,7 @@ struct OllamaStreamingTransportRegressionTests {
         let probe = OllamaStreamingProbe()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel() }
         let content = "Synthetic candidate: isolated test material.\nProjects\n- I implemented database transactions."
         let extraction = #"{"facts":[{"statement":"I implemented database transactions.","source_span":"I implemented database transactions.","evidence_type":"project","confidence":1.0}]}"#
@@ -1475,7 +1476,7 @@ struct OllamaStreamingTransportRegressionTests {
                     else { secondStarted.continuation.yield(()) }
                 })
         }
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session,
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session,
             producerExitCheckpoint: { await exit.hold($0) })
         let database = try AppDatabase(inMemory: true)
         defer { try? database.close() }
@@ -1555,7 +1556,7 @@ struct OllamaStreamingTransportRegressionTests {
             let probe = OllamaStreamingProbe()
             let configuration = URLSessionConfiguration.ephemeral
             configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-            let session = URLSession(configuration: configuration)
+            let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
             let output = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingOldest(1))
             OllamaStreamingURLProtocol.handler = { request in
                 if request.url?.path == "/api/tags" {
@@ -1571,7 +1572,7 @@ struct OllamaStreamingTransportRegressionTests {
                 }
                 return practiceOwnedPacket(ordinal: ordinal, workers: workers)
             }
-            let provider = OllamaQwenProvider(baseURL: baseURL, session: session,
+            let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session,
                 producerExitCheckpoint: { await exit.hold($0) })
             let database = try AppDatabase(inMemory: true)
             let controller = actualOllamaPracticeController(database: database, provider: provider)
@@ -1616,7 +1617,7 @@ struct OllamaStreamingTransportRegressionTests {
                 #expect(probe.chatCount == (fails ? 2 : 3))
                 if fails {
                     #expect(controller.run?.attempts.first?.feedback == nil)
-                    #expect(controller.error?.contains("HTTP 503") == true)
+                    #expect(controller.error == OllamaQwenProviderError.categorized(.providerHTTPError).localizedDescription)
                 } else {
                     let feedback = try #require(controller.run?.attempts.first?.feedback)
                     #expect(feedback.covered.map(\.quote) == ["Bound the number of retries."])
@@ -1640,7 +1641,7 @@ struct OllamaStreamingTransportRegressionTests {
         let probe = OllamaStreamingProbe()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         OllamaStreamingURLProtocol.handler = { request in
             if request.url?.path == "/api/tags" {
                 return OllamaStreamingPlan(chunks: [.init(delayNanoseconds: 0,
@@ -1650,7 +1651,7 @@ struct OllamaStreamingTransportRegressionTests {
             #expect(request.url?.path == "/api/generate")
             return practiceOwnedPacket(ordinal: probe.incrementChatCount(), workers: workers)
         }
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session,
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session,
             producerExitCheckpoint: { await exit.hold($0) })
         let database = try AppDatabase(inMemory: true)
         let controller = actualOllamaPracticeController(database: database, provider: provider)
@@ -1724,7 +1725,7 @@ struct OllamaStreamingTransportRegressionTests {
         let workers = OllamaControlledTransportWorkers()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         OllamaStreamingURLProtocol.handler = { request in
             #expect(request.url?.path == "/api/tags")
             return OllamaStreamingPlan(chunks: [.init(delayNanoseconds: 0,
@@ -1732,7 +1733,7 @@ struct OllamaStreamingTransportRegressionTests {
                 onStop: { tagsStopped.continuation.yield(()) }, beforeChunks: tagsRelease.stream,
                 onTaskCreated: { task in workers.register(task); tagsStarted.continuation.yield(()) })
         }
-        let provider = OllamaQwenProvider(baseURL: baseURL, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: baseURL, session: session)
         let database = try AppDatabase(inMemory: true)
         let controller = actualOllamaPracticeController(database: database, provider: provider)
         var shutdown: Task<Void, Never>?
@@ -1801,7 +1802,7 @@ struct OllamaStreamingTransportRegressionTests {
         OllamaStreamingURLProtocol.handler = handler
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [OllamaStreamingURLProtocol.self]
-        return OllamaQwenProvider(baseURL: baseURL, session: URLSession(configuration: configuration))
+        return OllamaQwenProvider(session: ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration)))
     }
 
     private func request(model: String = "synthetic-qwen") -> LocalLLMRequest {

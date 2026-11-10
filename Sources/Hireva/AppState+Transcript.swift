@@ -67,7 +67,6 @@ extension AppState {
         defer {
             lastTranscriptIngestionMs = Int(Date().timeIntervalSince(ingestionStartedAt) * 1000)
         }
-        print("[AppState] Received segment: id = \(segment.id) | source = \(segment.source.rawValue) | asrSource = \(segment.asrSource?.rawValue ?? "unknown") | speaker = \(segment.speaker.rawValue) | textLength = \(segment.text.count) | finalization = \(segment.asrFinalizationReason ?? "unknown")")
         liveState = .transcribing
         recordASRTranscriptRuntimeEvent(for: segment)
         if segment.asrFinalizationReason != "partial" {
@@ -221,9 +220,8 @@ extension AppState {
 
         var isEchoLeakage = false
         if segment.source == .microphone,
-           let match = liveInterview.microphoneEchoMatch(segment.text) {
+           liveInterview.microphoneEchoMatch(segment.text) != nil {
             isEchoLeakage = true
-            print("[EchoProtection] Detected interviewer leakage in mic stream: segmentID = \(segment.id) | micTextLength = \(segment.text.count) | systemTextLength = \(match.textLength) | similarity = \(String(format: "%.2f", match.similarity)). Question detection bypassed.")
         }
 
         var shouldTriggerDetection = false
@@ -251,9 +249,6 @@ extension AppState {
             // the old per-turn switching requirement.
             shouldTriggerDetection = true
         }
-
-        // Output verbose gating logs
-        print("[GatingLog] segmentSource: \(segment.source.rawValue) | segmentSpeaker: \(segment.speaker.rawValue) | eligibleForAutoDetection: \(shouldTriggerDetection)\(shouldTriggerDetection ? "" : " | skipReason: \(skipReason)")")
 
         // Capture attribution diagnostics
         let diag = SegmentAttributionDiagnostic(
@@ -297,7 +292,6 @@ extension AppState {
             lastTranscriptQuestionGenerationTrace.generationTriggered = false
             lastTranscriptQuestionGenerationTrace.acceptedFromPartial = false
             lastQuestionDetectionResult = "Waiting for final interviewer transcript before generating an answer."
-            print("[GatingLog] Auto detection deferred: \(reason) | segmentID: \(segment.id) | textLength = \(segment.text.count)")
             liveState = .listening
             return
         }
@@ -330,7 +324,6 @@ extension AppState {
             lastTranscriptQuestionGenerationTrace.generationTriggered = false
             lastTranscriptQuestionGenerationTrace.acceptedFromPartial = false
             lastQuestionDetectionResult = "Waiting for a complete interviewer question before generating an answer."
-            print("[GatingLog] Auto detection deferred: \(reason) | segmentID: \(segment.id) | textLength = \(segment.text.count)")
             liveState = .listening
             return
         }
@@ -664,7 +657,6 @@ extension AppState {
         guard !isShuttingDown else { return }
         guard settings.saveTranscriptsLocally else { return }
         guard !card.isPartial else {
-            print("[Transcript] Skipping saveSuggestionSnapshotInBackground for partial card.")
             recordTranscriptRuntimeEvent(.persistenceRejected(
                 sessionID: card.sessionID,
                 questionID: card.detectedQuestionID ?? card.questionID,

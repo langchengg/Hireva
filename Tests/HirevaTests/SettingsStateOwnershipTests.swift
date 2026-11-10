@@ -80,6 +80,7 @@ struct SettingsStateOwnershipTests {
             draft.name = "Synthetic unsaved provider draft"
             draft.baseURL = "https://settings-draft.test/v1"
             draft.model = "synthetic-draft-model"
+            draft = try draft.validatedForLiveUse()
             #expect(try fixture.repository.providerConfiguration(id: draft.id) == nil)
             fixture.owner.testProviderConnection(draft)
             let task = try #require(fixture.owner.providerTestTask)

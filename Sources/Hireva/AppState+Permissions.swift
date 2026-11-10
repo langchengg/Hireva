@@ -86,7 +86,7 @@ extension AppState {
         }
     }
 
-    func refreshPermissions(automaticallyProbe: Bool = true) {
+    func refreshPermissions(automaticallyProbe: Bool = false) {
         // Older already-queued active callbacks also enter this boundary.
         guard !isShuttingDown else { return }
         systemAudioPermissions.refresh(captureMode: settings.audioCaptureMode,

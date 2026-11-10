@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import Foundation
 
 func resolveVerificationPreferences(
@@ -20,6 +21,43 @@ private enum VerificationPreferencesError: LocalizedError {
 }
 
 enum HirevaVerificationEventPolicy {
+    private static let allowedFieldsByEvent: [String: Set<String>] = [
+        "bootstrap.started": ["runID", "databaseLocation", "scenarioSHA256"],
+        "bootstrap.configured": ["asrProvider", "answerProvider", "candidateProfileID", "opportunityContextID"],
+        "bootstrap.failed": ["errorCode"],
+        "control.next_session.requested": [],
+        "control.next_session.failed": ["errorCode"],
+        "control.stopped": [],
+        "verification.finished": ["suggestionRows", "databaseLocation", "systemCaptureRunning"],
+        "control.rejected": ["actionCode"],
+        "bootstrap.ready": ["sessionID", "contextSnapshotID", "activeASRProvider", "systemCaptureRunning"],
+        "sck.first_buffer": ["sessionID", "totalBuffers", "sampleRate", "channelCount", "lastBufferAt"],
+        "asr.transcript": ["sessionID", "segmentID", "textCharacters", "textWords", "source", "speaker", "asrProvider", "isFinal", "finalizationReason"],
+        "question.accepted": ["sessionID", "questionID", "questionCharacters", "contextSnapshotID"],
+        "generation.started": ["sessionID", "questionID", "generationID", "contextSnapshotID"],
+        "suggestion.visible": ["sessionID", "suggestionID", "questionID", "generationID", "contextSnapshotID", "matchedTurnID", "answerCharacters", "answerProvider", "alignmentVerdict"],
+        "dialogue.decision": ["sessionID", "segmentID", "triggerDecision", "questionID", "generationID", "speaker", "source", "asrProvider"],
+        "sqlite.suggestion_count": ["sessionID", "count", "latestQuestionCharacters"],
+        "app.error": ["errorCode", "sessionID"],
+        "control.queue_overflow": ["count"],
+        "bootstrap.manual_ui_ready": ["synthetic"],
+        "ollama.transport.request_count": ["sessionID", "questionID", "generationID", "count"],
+        "status": ["sessionID", "captureState", "systemCaptureRunning", "activeASRProvider", "questionID", "generationID", "suggestionID", "suggestionRows"],
+    ]
+
+    private static let workMetricKeys: Set<String> = [
+        "workMetricsMonotonicNS", "verificationPendingTasks", "generationActiveTasks",
+        "generationRetiringTasks", "generationPendingTasks", "liveDetectionActiveTasks",
+        "liveDetectionRetiringTasks", "liveDetectionPendingTasks", "capturePendingTasks",
+        "captureRetiringRecords", "captureFailedTeardownRecords", "documentImportActiveTasks",
+        "documentImportRetiringTasks", "documentImportPendingTasks", "documentEmbeddingActiveTasks",
+        "documentEmbeddingRetiringTasks", "documentEmbeddingPendingTasks", "ragPrefetchActiveTasks",
+        "ragPrefetchRetiringTasks", "ragPrefetchPendingTasks", "localParakeetOwnerVisible",
+        "parakeetOwnedWorkPresent", "parakeetCleanupFailurePresent",
+        "diagnosticSamplingIdentityCount", "diagnosticSamplingIdentityCapacity",
+        "diagnosticSamplingIdentityEvictions"
+    ]
+
     static func fieldsForLogging(_ fields: [String: Any], settings: AppSettings) -> [String: Any]? {
         switch settings.effectiveDiagnosticTraceMode {
         case .off: return nil
@@ -29,19 +67,11 @@ enum HirevaVerificationEventPolicy {
             // become another transcript/answer persistence channel.
             // Metric values accept NSNumber (including Swift numeric bridges),
             // so a whitelisted key cannot carry text or a container in metadata mode.
-            let numericKeys: Set<String> = [
-                "workMetricsMonotonicNS", "verificationPendingTasks", "generationActiveTasks",
-                "generationRetiringTasks", "generationPendingTasks", "liveDetectionActiveTasks",
-                "liveDetectionRetiringTasks", "liveDetectionPendingTasks", "capturePendingTasks",
-                "captureRetiringRecords", "captureFailedTeardownRecords", "documentImportActiveTasks",
-                "documentImportRetiringTasks", "documentImportPendingTasks", "documentEmbeddingActiveTasks",
-                "documentEmbeddingRetiringTasks", "documentEmbeddingPendingTasks", "ragPrefetchActiveTasks",
-                "ragPrefetchRetiringTasks", "ragPrefetchPendingTasks", "localParakeetOwnerVisible",
-                "parakeetOwnedWorkPresent", "parakeetCleanupFailurePresent",
-                "diagnosticSamplingIdentityCount", "diagnosticSamplingIdentityCapacity",
-                "diagnosticSamplingIdentityEvictions"
-            ]
-            let allowed: Set<String> = numericKeys.union([
+            let numericKeys = workMetricKeys.union([
+                "count", "textCharacters", "textWords", "questionCharacters",
+                "answerCharacters", "latestQuestionCharacters"
+            ])
+            let allowed: Set<String> = Set(allowedFieldsByEvent.values.flatMap { $0 }).union(numericKeys).union([
                 "runID", "synthetic", "sessionID", "segmentID", "questionID",
                 "generationID", "suggestionID", "contextSnapshotID",
                 "candidateProfileID", "opportunityContextID", "totalBuffers",
@@ -80,6 +110,43 @@ enum HirevaVerificationEventPolicy {
     ) -> Bool {
         stageBStatus != "superseded" &&
             finalVisibleSource != "local_superseded_question_snapshot"
+    }
+
+    static func allows(event: String, fields: [String: Any], allowSyntheticFullText: Bool = false) -> Bool {
+        let keys = Set(fields.keys)
+        if event == "work_counts" {
+            let required = workMetricKeys.subtracting(["parakeetOwnedWorkPresent", "parakeetCleanupFailurePresent"])
+            return required.isSubset(of: keys) && keys.isSubset(of: workMetricKeys) &&
+                fields.values.allSatisfy { $0 is NSNumber }
+        }
+        if event == "local_answer.request_prepared" || event == "local_answer.formal_stream_completed" {
+            guard allowSyntheticFullText else { return false }
+            let identity: Set<String> = ["runID", "sessionID", "questionID", "generationID", "launchID", "requestIndex", "attempt"]
+            let required = identity.union(event == "local_answer.request_prepared"
+                ? ["prompt", "modelName", "thinkingEnabled"] : ["formalResponse"])
+            let optional: Set<String> = event == "local_answer.request_prepared"
+                ? ["contextSnapshotID", "systemPrompt", "temperature", "numPredict", "responseFormat", "responseSchema", "responseSchemaPropertyOrder"]
+                : ["contextSnapshotID"]
+            return required.isSubset(of: keys) && keys.isSubset(of: required.union(optional))
+        }
+        guard let allowedFields = allowedFieldsByEvent[event] else { return false }
+        return keys == allowedFields
+    }
+
+    static func verificationTurnID(sessionID: String, turnIndex: Int) -> String {
+        "\(sessionID).\(turnIndex)"
+    }
+
+    static func finalizationReasonCode(_ reason: String?) -> String {
+        switch reason {
+        case "partial": return "partial"
+        case "stable_partial": return "stable_partial"
+        case "final", "final_accepted", "final is longer or similar": return "final_accepted"
+        case "final empty but partial meaningful": return "partial_used_for_empty_final"
+        case "final much shorter than recent partial": return "partial_used_for_short_final"
+        case nil, "": return "unspecified"
+        default: return "other"
+        }
     }
 }
 
@@ -205,6 +272,7 @@ final class HirevaVerificationCoordinator {
     private var lastTraceKey = ""
     private var lastPersistenceCount = 0
     private var lastError = ""
+    private var expectedVisibleQuestionMatches: [(turnID: String, needle: String)] = []
 
 #if DEBUG
     // Read-only worker receipts and a nil-default scheduling checkpoint. Tests
@@ -238,11 +306,11 @@ final class HirevaVerificationCoordinator {
             writer = try HirevaVerificationEventWriter(configuration: configuration)
             emit("bootstrap.started", [
                 "runID": configuration.runID,
-                "databasePath": AppPaths.databaseURL.path,
-                "scenarioPath": configuration.scenarioURL.path,
+                "databaseLocation": "isolated_verification_support",
+                "scenarioSHA256": configuration.scenarioSHA256,
             ])
         } catch {
-            fputs("Hireva verification bootstrap could not create its event log: \(error.localizedDescription)\n", stderr)
+            PrivacySafeLogger.verificationFailure(code: .eventLogUnavailable)
             return
         }
 
@@ -380,6 +448,7 @@ final class HirevaVerificationCoordinator {
             for control in controlTasks { await control.value }
             if let writer, !writer.close() { return false }
             writer = nil
+            clearOwnedVerificationDefaults()
             return pendingWorkerCount == 0 && observer == nil
         }
         shutdownTask = (id, task)
@@ -398,6 +467,10 @@ final class HirevaVerificationCoordinator {
         guard hasAdmission, let appState, let configuration else { return }
         do {
             let scenarioData = try Data(contentsOf: configuration.scenarioURL)
+            let scenarioSHA256 = SHA256.hash(data: scenarioData).map { String(format: "%02x", $0) }.joined()
+            guard scenarioSHA256 == configuration.scenarioSHA256 else {
+                throw VerificationBootstrapError.invalidScenario("Scenario changed after validation.")
+            }
             if let object = try JSONSerialization.jsonObject(with: scenarioData) as? [String: Any] {
                 guard object["synthetic"] as? Bool == true,
                       object["runID"] as? String == configuration.runID else {
@@ -418,13 +491,33 @@ final class HirevaVerificationCoordinator {
             }
             let scenario = try JSONDecoder().decode(
                 HirevaAppVerificationScenario.self,
-                from: Data(contentsOf: configuration.scenarioURL)
+                from: scenarioData
             )
             guard scenario.synthetic, scenario.runID == configuration.runID else {
                 throw VerificationBootstrapError.invalidScenario("Scenario identity is not synthetic or does not match the configured run.")
             }
             guard scenario.answerProvider == "local_qwen" else {
                 throw VerificationBootstrapError.invalidScenario("Verification may only select the local Qwen answer provider.")
+            }
+            guard scenario.diagnosticTraceMode == "metadataOnly" else {
+                throw VerificationBootstrapError.invalidScenario("Verification evidence requires metadata-only diagnostic traces.")
+            }
+            expectedVisibleQuestionMatches = scenario.sessions.flatMap { session in
+                session.turns.enumerated().compactMap { turnIndex, turn in
+                    guard turn.expectedShouldTrigger,
+                          turn.rapid != true,
+                          let needle = turn.expectedQuestionNeedle,
+                          !needle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                        return nil
+                    }
+                    return (
+                        HirevaVerificationEventPolicy.verificationTurnID(
+                            sessionID: session.id,
+                            turnIndex: turnIndex
+                        ),
+                        needle
+                    )
+                }
             }
 
             appState.interviewContextState.invalidateBuild()
@@ -481,7 +574,7 @@ final class HirevaVerificationCoordinator {
             settings.manualOnlyMode = false
             settings.allowQuestionDetectionFromMicrophoneOnly = false
             settings.saveTranscriptsLocally = true
-            settings.diagnosticTraceMode = scenario.diagnosticTraceMode == "fullText" ? .fullText : .metadataOnly
+            settings.diagnosticTraceMode = .metadataOnly
             appState.saveSettings(settings)
             try requireAdmission()
             appState.interviewSessionMode = .auto
@@ -497,9 +590,10 @@ final class HirevaVerificationCoordinator {
             try await waitForListening(appState)
         } catch {
             guard hasAdmission, !(error is CancellationError) else { return }
-            emit("bootstrap.failed", ["error": error.localizedDescription])
+            emit("bootstrap.failed", ["errorCode": "bootstrap_failure"])
             guard hasAdmission else { return }
-            appState.showError("Verification bootstrap failed: \(error.localizedDescription)")
+            clearOwnedVerificationDefaults()
+            appState.showError("Verification bootstrap failed. Review the synthetic scenario and local runtime prerequisites.")
         }
     }
 
@@ -508,7 +602,7 @@ final class HirevaVerificationCoordinator {
         switch action {
         case "next_session":
             guard appState.settings.audioCaptureMode == .systemAudioOnly else {
-                emit("control.next_session.failed", ["error": "Verification controls require System Audio Only."])
+                emit("control.next_session.failed", ["errorCode": "system_audio_required"])
                 return
             }
             emit("control.next_session.requested")
@@ -528,7 +622,7 @@ final class HirevaVerificationCoordinator {
                 try await waitForListening(appState)
             } catch {
                 guard hasAdmission, !(error is CancellationError) else { return }
-                emit("control.next_session.failed", ["error": error.localizedDescription])
+                emit("control.next_session.failed", ["errorCode": "capture_restart_failure"])
             }
         case "stop":
             appState.stopListening(reason: .userRequested)
@@ -555,11 +649,12 @@ final class HirevaVerificationCoordinator {
             captureObservableEvents()
             emit("verification.finished", [
                 "suggestionRows": appState.diagnosticSuggestionRowCount,
-                "databasePath": appState.activeDatabasePath,
+                "databaseLocation": "isolated_verification_support",
                 "systemCaptureRunning": appState.systemCaptureRunning,
             ])
+            clearOwnedVerificationDefaults()
         default:
-            emit("control.rejected", ["action": action])
+            emit("control.rejected", ["actionCode": "unsupported_action"])
         }
     }
 
@@ -618,12 +713,15 @@ final class HirevaVerificationCoordinator {
             emit("asr.transcript", [
                 "sessionID": segment.sessionID,
                 "segmentID": segment.id,
-                "text": segment.text,
+                "textCharacters": segment.text.count,
+                "textWords": segment.text.split(whereSeparator: \.isWhitespace).count,
                 "source": segment.source.rawValue,
                 "speaker": segment.speaker.rawValue,
                 "asrProvider": segment.asrSource?.rawValue ?? "unknown",
                 "isFinal": segment.recognitionIsFinal ?? true,
-                "finalizationReason": segment.asrFinalizationReason ?? "",
+                "finalizationReason": HirevaVerificationEventPolicy.finalizationReasonCode(
+                    segment.asrFinalizationReason
+                ),
             ])
         }
 
@@ -632,7 +730,7 @@ final class HirevaVerificationCoordinator {
             emit("question.accepted", [
                 "sessionID": sessionID,
                 "questionID": questionID,
-                "questionText": appState.lastDetectedQuestion?.questionText ?? "",
+                "questionCharacters": appState.lastDetectedQuestion?.questionText.count ?? 0,
                 "contextSnapshotID": appState.currentSession?.contextSnapshotID ?? "",
             ])
         }
@@ -660,8 +758,8 @@ final class HirevaVerificationCoordinator {
                 "questionID": suggestion.detectedQuestionID ?? "",
                 "generationID": suggestion.generationID ?? "",
                 "contextSnapshotID": suggestion.contextSnapshotID ?? "",
-                "questionText": suggestion.questionText ?? "",
-                "answer": suggestion.sayFirst,
+                "matchedTurnID": matchingTurnID(for: suggestion.questionText ?? ""),
+                "answerCharacters": suggestion.sayFirst.count,
                 "answerProvider": suggestion.finalVisibleSource ?? suggestion.sayFirstSource ?? "",
                 "alignmentVerdict": HirevaVerificationEventPolicy.alignmentVerdictValue(
                     suggestion.alignmentVerdict
@@ -670,16 +768,13 @@ final class HirevaVerificationCoordinator {
         }
 
         let trace = appState.lastTranscriptQuestionGenerationTrace
-        let traceKey = "\(trace.transcriptSegmentID)|\(trace.triggerDecision)|\(trace.detectedQuestionID ?? "")|\(trace.generationID ?? "")|\(trace.ignoredReason)"
+        let traceKey = "\(trace.transcriptSegmentID)|\(trace.triggerDecision)|\(trace.detectedQuestionID ?? "")|\(trace.generationID ?? "")"
         if !trace.transcriptSegmentID.isEmpty, traceKey != lastTraceKey {
             lastTraceKey = traceKey
             emit("dialogue.decision", [
                 "sessionID": sessionID,
                 "segmentID": trace.transcriptSegmentID,
                 "triggerDecision": trace.triggerDecision,
-                "triggerReason": trace.triggerReason,
-                "suppressionReason": trace.suppressionReason,
-                "ignoredReason": trace.ignoredReason,
                 "questionID": trace.detectedQuestionID ?? "",
                 "generationID": trace.generationID ?? "",
                 "speaker": trace.speaker,
@@ -694,12 +789,12 @@ final class HirevaVerificationCoordinator {
             emit("sqlite.suggestion_count", [
                 "sessionID": sessionID,
                 "count": persistenceCount,
-                "latestQuestion": appState.diagnosticLatestSuggestionQuestionText,
+                "latestQuestionCharacters": appState.diagnosticLatestSuggestionQuestionText.count,
             ])
         }
         if let error = appState.errorMessage, !error.isEmpty, error != lastError {
             lastError = error
-            emit("app.error", ["error": error, "sessionID": sessionID])
+            emit("app.error", ["errorCode": "app_reported_error", "sessionID": sessionID])
         }
     }
 
@@ -753,7 +848,7 @@ final class HirevaVerificationCoordinator {
     private func emitStatus(_ appState: AppState) {
         emit("status", [
             "sessionID": appState.currentSession?.id ?? "",
-            "captureState": appState.currentCaptureRuntimeState.displayName,
+            "captureState": appState.currentCaptureRuntimeState.id,
             "systemCaptureRunning": appState.systemCaptureRunning,
             "activeASRProvider": appState.activeASRProviderID?.rawValue ?? "",
             "questionID": appState.activeQuestionID ?? "",
@@ -772,6 +867,7 @@ final class HirevaVerificationCoordinator {
         guard hasAdmission, let appState, let configuration, let writer,
               appState.settings.effectiveDiagnosticTraceMode == .fullText,
               let data = try? Data(contentsOf: configuration.scenarioURL),
+              SHA256.hash(data: data).map({ String(format: "%02x", $0) }).joined() == configuration.scenarioSHA256,
               let scenario = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               scenario["synthetic"] as? Bool == true,
               scenario["runID"] as? String == configuration.runID else { return }
@@ -812,7 +908,7 @@ final class HirevaVerificationCoordinator {
                   let active = appState.generationCoordinator.activeGeneration,
                   active.persistenceTicket == persistenceTicket,
                   active.stageALaunchID == launchID else { return }
-            writer.write(event: name, fields: fields)
+            writer.write(event: name, fields: fields, allowSyntheticFullText: true)
         }
     }
 
@@ -821,6 +917,24 @@ final class HirevaVerificationCoordinator {
               let settings = appState?.settings,
               let permitted = HirevaVerificationEventPolicy.fieldsForLogging(fields, settings: settings) else { return }
         writer?.write(event: event, fields: permitted)
+    }
+
+    private func clearOwnedVerificationDefaults() {
+        guard let suiteName = configuration?.userDefaultsSuiteName,
+              let defaults = UserDefaults(suiteName: suiteName) else { return }
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    private func matchingTurnID(for question: String) -> String {
+        let normalizedQuestion = question
+            .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+            .lowercased()
+        return expectedVisibleQuestionMatches.first { candidate in
+            let normalizedNeedle = candidate.needle
+                .folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+                .lowercased()
+            return normalizedQuestion.contains(normalizedNeedle)
+        }?.turnID ?? ""
     }
 
     private func iso8601(_ date: Date?) -> String {
@@ -844,8 +958,9 @@ private final class HirevaVerificationEventWriter {
         try? fileHandle.close()
     }
 
-    func write(event: String, fields: [String: Any]) {
-        guard !closed else { return }
+    func write(event: String, fields: [String: Any], allowSyntheticFullText: Bool = false) {
+        guard !closed, HirevaVerificationEventPolicy.allows(event: event, fields: fields,
+            allowSyntheticFullText: allowSyntheticFullText) else { return }
         var payload = fields
         payload["event"] = event
         payload["timestamp"] = ISO8601DateFormatter().string(from: Date())
@@ -878,6 +993,7 @@ private struct HirevaAppVerificationScenario: Decodable {
     let diagnosticTraceMode: String
     let candidateProfile: VerificationCandidateProfile
     let opportunityContext: VerificationOpportunityContext
+    let sessions: [VerificationSession]
 
     var domain: InterviewDomainID {
         get throws {
@@ -887,6 +1003,17 @@ private struct HirevaAppVerificationScenario: Decodable {
             return domain
         }
     }
+}
+
+private struct VerificationSession: Decodable {
+    let id: String
+    let turns: [VerificationTurn]
+}
+
+private struct VerificationTurn: Decodable {
+    let expectedShouldTrigger: Bool
+    let rapid: Bool?
+    let expectedQuestionNeedle: String?
 }
 
 private struct VerificationCandidateProfile: Decodable {

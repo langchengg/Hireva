@@ -49,7 +49,8 @@ struct PermissionsDiagnosticView: View {
         let defaults = appState.dialogueDefaults
         let version = defaults?.integer(forKey: HirevaPreferenceKeys.migrationVersion) ?? 0
         let result = defaults?.string(forKey: HirevaPreferenceKeys.migrationResult) ?? "Not run"
-        let legacyPath = defaults?.string(forKey: HirevaPreferenceKeys.legacyDataPath) ?? "None"
+        let legacyDirectoryName = HirevaMigrationCoordinator.sanitizedLegacyDirectoryName(
+            defaults?.string(forKey: HirevaPreferenceKeys.legacyDataDirectoryName))
         let legacyCopied = defaults?.bool(forKey: HirevaPreferenceKeys.legacyDataMigrated) ?? false
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -58,7 +59,10 @@ struct PermissionsDiagnosticView: View {
             diagnosticRow("Migration version", version == 0 ? "Not run" : String(version))
             diagnosticRow("Migration result", result)
             diagnosticRow("Legacy data copied", legacyCopied ? "Yes (legacy retained)" : "No")
-            diagnosticRow("Legacy data path", legacyPath)
+            diagnosticRow(
+                "Legacy data record",
+                legacyDirectoryName.map { "\($0) (path hidden)" } ?? "None"
+            )
         }
         .padding(18)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
@@ -105,11 +109,21 @@ struct PermissionsDiagnosticView: View {
                 )
                 permissionCard(
                     title: "System Audio Capture Status",
-                    status: appState.permissionSnapshot.systemAudioCapture.displayName,
+                    status: systemPermissions.hasOwnedProbeWork
+                        ? "Verifying…"
+                        : appState.systemAudioPermissionState.displayName,
                     icon: "speaker.wave.2",
-                    tint: appState.permissionSnapshot.systemAudioCapture == .granted ? .green : .orange,
-                    actionTitle: "Open Settings",
-                    action: { appState.openSystemPrivacySettings() }
+                    tint: systemPermissions.hasOwnedProbeWork
+                        ? .blue
+                        : (appState.systemAudioPermissionState == .granted ? .green : .orange),
+                    actionTitle: systemPermissions.hasOwnedProbeWork ? "Cancel" : "Verify",
+                    action: {
+                        if systemPermissions.hasOwnedProbeWork {
+                            systemPermissions.cancelProbe()
+                        } else {
+                            appState.requestScreenSystemAudioProbe()
+                        }
+                    }
                 )
             }
         }
@@ -1054,22 +1068,6 @@ struct PermissionsDiagnosticView: View {
                 .padding(10)
                 .background(Color.black.opacity(0.1), in: RoundedRectangle(cornerRadius: 6))
                 
-                if !appState.lastDetectionRawJSON.isEmpty {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Raw JSON Response")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        ScrollView {
-                            Text(appState.lastDetectionRawJSON)
-                                .font(.system(size: 9, design: .monospaced))
-                                .padding(8)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(Color.black.opacity(0.15))
-                        }
-                        .frame(height: 80)
-                        .cornerRadius(4)
-                    }
-                }
             }
             
             Divider()
@@ -1152,7 +1150,11 @@ struct PermissionsDiagnosticView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Screen & System Audio Recording")
                         .font(.headline)
-                    Text("Permission granted. System audio capture and SCK probes are completely operational.")
+                    Text(
+                        appState.systemAudioProbeResult == nil
+                            ? "Screen recording preflight is granted. Use Verify for an active system-audio check."
+                            : "Permission granted. The explicit system-audio verification succeeded."
+                    )
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }

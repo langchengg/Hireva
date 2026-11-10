@@ -108,7 +108,7 @@ struct ManualSubmissionBoundaryTests {
             var replacement = original
             replacement.model = "replacement-remote-manual-model"
             replacement.name = "Replacement Synthetic Provider"
-            replacement.baseURL = "https://replacement.example.invalid"
+            replacement.baseURL = "https://api.deepseek.com/v1"
             fixture.app.saveProviderConfiguration(replacement)
             let saved = try #require(fixture.app.activeRealtimeProvider)
             #expect(saved.id == replacement.id && saved.kind == replacement.kind &&

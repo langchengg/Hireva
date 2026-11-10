@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import Speech
 
 enum TranscriptionServiceState: String, Codable, Sendable {
@@ -45,7 +46,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
     let sessionID: AudioTranscriptionSessionID
     let parentSessionID: String
     private let requiresOnDeviceRecognition: Bool
-    
+
     private let recognizer: SFSpeechRecognizer?
     private(set) var request: SFSpeechAudioBufferRecognitionRequest?
     private(set) var recognitionTask: SFSpeechRecognitionTask?
@@ -54,7 +55,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
         if simulatedTaskActive { return true }
         return recognitionTask?.state == .starting || recognitionTask?.state == .running
     }
-    
+
     var partialTranscriptBuffer: String = ""
     var lastFinalTranscriptTimestamp: Date?
     nonisolated private let pcmInputs = AppleSpeechPCMInputSlot()
@@ -74,44 +75,44 @@ final class AppleSpeechTranscriptionSession: NSObject {
         for task in displays { await task.value }
     }
     var lastError: Error?
-    
+
     // ASR Finalization quality fix properties
     private(set) var lastPartialTranscript: String = ""
     private(set) var lastPartialTranscriptUpdatedAt: Date?
     private(set) var lastFinalTranscript: String = ""
     private(set) var bestTranscriptUsed: String = ""
     private(set) var finalizationReason: String = ""
-    
+
     // Current utterance ID to prevent duplication in transcript feed
     private var utteranceID: String = UUID().uuidString
     private var recognitionTaskID: String = UUID().uuidString
     var recognitionTaskIDForTesting: String { recognitionTaskID }
     private var recognitionEventSequence: Int = 0
     private let recognitionFence = CaptureStartFence()
-    
+
     // Session-level ASR timestamps
     private(set) var sessionStartedAt: Date?
     private(set) var firstPartialReceivedAt: Date?
     private(set) var firstFinalReceivedAt: Date?
-    
+
     // Utterance-level ASR latency (tracks per-utterance, not per-session)
     private(set) var currentUtteranceLatency: UtteranceLatency?
     private(set) var lastCompletedUtteranceLatency: UtteranceLatency?
-    
+
     private let onEmit: @MainActor (TranscriptSegment) -> Void
     private let onStateChange: @MainActor () -> Void
     private let onRuntimeEvent: (@MainActor (TranscriptRuntimeEvent) -> Void)?
     private let onFailure: (@MainActor (Error) -> Void)?
-    
+
     // Test simulation hooks
     var simulatedTaskActive = false
-    
+
     private(set) var serviceState: TranscriptionServiceState = .idle {
         didSet {
             onStateChange()
         }
     }
-    
+
     init(
         sessionID: AudioTranscriptionSessionID,
         parentSessionID: String,
@@ -134,13 +135,13 @@ final class AppleSpeechTranscriptionSession: NSObject {
         self.recognizer = SFSpeechRecognizer()
         super.init()
     }
-    
+
     private func getWordCount(_ text: String) -> Int {
         text.components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .count
     }
-    
+
     private func resetUtteranceLatency() {
         let newID = utteranceID
         currentUtteranceLatency = UtteranceLatency(
@@ -148,7 +149,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
             utteranceStartedAt: Date()
         )
     }
-    
+
     func start() async throws {
         // Test environment safety bypass
         #if DEBUG
@@ -178,16 +179,19 @@ final class AppleSpeechTranscriptionSession: NSObject {
             self.request = request
             installPCMInput(AppleSpeechPCMInput(request: request, simulated: true, operations: pcmTestingOperations))
             self.onRuntimeEvent?(.audioStarted(sessionID: parentSessionID, timestamp: Date()))
-            print("[DualAudio] [TestMock] \(sessionID.source == .microphone ? "mic" : "system") ASR session created successfully.")
+            PrivacySafeLogger.appleSpeechSessionStarted(
+                source: self.sessionID.source,
+                simulated: true
+            )
             return
         }
         #endif
-        
+
         guard let recognizer, recognizer.isAvailable else {
             self.serviceState = .failed
             throw TranscriptionError.unavailable("Apple Speech recognition is not available for the locale.")
         }
-        
+
         stop()
         await finishStoppingAudioInput()
         self.partialTranscriptBuffer = ""
@@ -205,7 +209,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
         self.firstFinalReceivedAt = nil
         resetUtteranceLatency()
         self.serviceState = .starting
-        
+
         let request: SFSpeechAudioBufferRecognitionRequest
         do {
             request = try AppleSpeechRequestFactory.make(
@@ -217,9 +221,9 @@ final class AppleSpeechTranscriptionSession: NSObject {
         }
         self.request = request
         installPCMInput(AppleSpeechPCMInput(request: request, simulated: false, operations: pcmTestingOperations))
-        
-        print("[DualAudio] \(sessionID.source == .microphone ? "mic" : "system") ASR session created: \(sessionID.source.rawValue)")
-        
+
+        PrivacySafeLogger.appleSpeechSessionStarted(source: self.sessionID.source, simulated: false)
+
         self.serviceState = .running
         self.onRuntimeEvent?(.audioStarted(sessionID: parentSessionID, timestamp: Date()))
 
@@ -250,11 +254,14 @@ final class AppleSpeechTranscriptionSession: NSObject {
                             self.currentUtteranceLatency?.firstPartialAt = Date()
                         }
 
-                        if self.sessionID.source == .microphone {
-                            print("[DualAudio] mic partial characters=\(text.count)")
-                        } else {
-                            print("[DualAudio] system partial characters=\(text.count)")
-                        }
+                        let partialCharacters = text.utf16.count
+                        let partialWords = self.getWordCount(text)
+                        PrivacySafeLogger.appleSpeechTranscriptMetrics(
+                            stage: .partial,
+                            source: self.sessionID.source,
+                            characters: partialCharacters,
+                            words: partialWords
+                        )
 
                         // Emit partial using current utteranceID to overwrite in place
                         self.emit(text: text, id: self.utteranceID)
@@ -274,11 +281,14 @@ final class AppleSpeechTranscriptionSession: NSObject {
                             self.currentUtteranceLatency?.firstFinalAt = finalReceivedAt
                         }
 
-                        if self.sessionID.source == .microphone {
-                            print("[DualAudio] mic final segment source=microphone characters=\(text.count)")
-                        } else {
-                            print("[DualAudio] system final segment source=systemAudio characters=\(text.count)")
-                        }
+                        let finalCharacters = text.utf16.count
+                        let finalWords = self.getWordCount(text)
+                        PrivacySafeLogger.appleSpeechTranscriptMetrics(
+                            stage: .final,
+                            source: self.sessionID.source,
+                            characters: finalCharacters,
+                            words: finalWords
+                        )
 
                         // Finalization Quality Logic
                         let bestTranscript: String
@@ -286,18 +296,22 @@ final class AppleSpeechTranscriptionSession: NSObject {
                         let wordCountPartial = self.getWordCount(self.lastPartialTranscript)
                         let timeSincePartialUpdate = self.lastPartialTranscriptUpdatedAt.map { Date().timeIntervalSince($0) } ?? Double.greatestFiniteMagnitude
 
+                        let finalizationDecision: PrivacySafeLogger.FinalizationDecision
                         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !self.lastPartialTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                             bestTranscript = self.lastPartialTranscript
                             self.bestTranscriptUsed = self.lastPartialTranscript
                             self.finalizationReason = "final empty but partial meaningful"
+                            finalizationDecision = .emptyFinalUsedPartial
                         } else if wordCountFinal < (wordCountPartial + 1) / 2 && timeSincePartialUpdate <= 5.0 && !self.lastPartialTranscript.isEmpty {
                             bestTranscript = self.lastPartialTranscript
                             self.bestTranscriptUsed = self.lastPartialTranscript
                             self.finalizationReason = "final much shorter than recent partial"
+                            finalizationDecision = .shorterFinalUsedPartial
                         } else {
                             bestTranscript = text
                             self.bestTranscriptUsed = text
                             self.finalizationReason = "final is longer or similar"
+                            finalizationDecision = .acceptedFinal
                         }
 
                         // Record best-transcript-selected timestamp and finalization reason
@@ -305,7 +319,16 @@ final class AppleSpeechTranscriptionSession: NSObject {
                         self.currentUtteranceLatency?.bestTranscriptSelectedAt = bestSelectedAt
                         self.currentUtteranceLatency?.finalizationReason = self.finalizationReason
 
-                        print("[DualAudio] finalization resolved. reason: \"\(self.finalizationReason)\" | characters=\(bestTranscript.count) | asrFirstPartialMS=\(self.currentUtteranceLatency?.asrFirstPartialMS ?? -1) asrFinalMS=\(self.currentUtteranceLatency?.asrFinalMS ?? -1) asrBestSelectedMS=\(self.currentUtteranceLatency?.asrBestSelectedMS ?? -1)")
+                        let bestCharacters = bestTranscript.utf16.count
+                        let bestWords = self.getWordCount(bestTranscript)
+                        PrivacySafeLogger.appleSpeechFinalization(
+                            decision: finalizationDecision,
+                            characters: bestCharacters,
+                            words: bestWords,
+                            firstPartialMS: self.currentUtteranceLatency?.asrFirstPartialMS ?? -1,
+                            finalMS: self.currentUtteranceLatency?.asrFinalMS ?? -1,
+                            bestSelectedMS: self.currentUtteranceLatency?.asrBestSelectedMS ?? -1
+                        )
 
                         // Complete utterance latency and archive it
                         self.lastCompletedUtteranceLatency = self.currentUtteranceLatency
@@ -330,7 +353,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
     /// from affecting a replacement request on this Session.
     func receiveRecognitionError(_ error: Error, recognitionTaskID expectedID: String) {
         guard recognitionTaskID == expectedID, serviceState == .running else { return }
-        print("[DualAudio] \(sessionID.source.rawValue) recognition task error: code=\((error as NSError).code)")
+        PrivacySafeLogger.audioFailure(operation: .appleSpeechRecognition, code: (error as NSError).code)
         // Revoke recognition delivery and capture old resources before any
         // synchronous observer can start a replacement. Never re-read its input.
         recognitionFence.invalidate()
@@ -374,7 +397,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
         self.onRuntimeEvent?(.audioStarted(sessionID: parentSessionID, timestamp: Date()))
     }
     #endif
-    
+
     /// The native caller sees only the checked input slot. Presentation and
     /// recognizer state remain MainActor; a PCM callback never waits for it.
     nonisolated func appendBuffer(_ buffer: AVAudioPCMBuffer) {
@@ -406,7 +429,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
         simulatedTaskActive = false
         self.serviceState = .stopped
     }
-    
+
     @MainActor
     func simulateEmit(text: String, isFinal: Bool = false) {
         guard serviceState == .running else { return }
@@ -427,7 +450,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
             let finalAt = Date()
             self.lastFinalTranscriptTimestamp = finalAt
             self.lastFinalTranscript = text
-            
+
             // Track utterance-level final latency
             if self.currentUtteranceLatency?.firstFinalAt == nil {
                 self.currentUtteranceLatency?.firstFinalAt = finalAt
@@ -435,12 +458,12 @@ final class AppleSpeechTranscriptionSession: NSObject {
             if self.firstFinalReceivedAt == nil {
                 self.firstFinalReceivedAt = finalAt
             }
-            
+
             let bestTranscript: String
             let wordCountFinal = self.getWordCount(text)
             let wordCountPartial = self.getWordCount(self.lastPartialTranscript)
             let timeSincePartialUpdate = self.lastPartialTranscriptUpdatedAt.map { Date().timeIntervalSince($0) } ?? Double.greatestFiniteMagnitude
-            
+
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !self.lastPartialTranscript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 bestTranscript = self.lastPartialTranscript
                 self.bestTranscriptUsed = self.lastPartialTranscript
@@ -454,25 +477,25 @@ final class AppleSpeechTranscriptionSession: NSObject {
                 self.bestTranscriptUsed = text
                 self.finalizationReason = "final is longer or similar"
             }
-            
+
             self.currentUtteranceLatency?.bestTranscriptSelectedAt = Date()
             self.currentUtteranceLatency?.finalizationReason = self.finalizationReason
             self.lastCompletedUtteranceLatency = self.currentUtteranceLatency
-            
+
             self.emitWithLatency(text: bestTranscript, id: self.utteranceID)
             self.utteranceID = UUID().uuidString
             self.resetUtteranceLatency()
         }
         self.onStateChange()
     }
-    
+
     @MainActor
     private func emit(text: String, id: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        
+
         let (deviceName, outputDeviceName, deviceID, speaker) = deviceInfo()
-        
+
         let segment = TranscriptSegment(
             id: id,
             sessionID: parentSessionID,
@@ -496,16 +519,16 @@ final class AppleSpeechTranscriptionSession: NSObject {
         )
         onEmit(segment)
     }
-    
+
     /// Emit with ASR latency data from the completed utterance
     @MainActor
     private func emitWithLatency(text: String, id: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        
+
         let (deviceName, outputDeviceName, deviceID, speaker) = deviceInfo()
         let latency = lastCompletedUtteranceLatency
-        
+
         let segment = TranscriptSegment(
             id: id,
             sessionID: parentSessionID,
@@ -532,7 +555,7 @@ final class AppleSpeechTranscriptionSession: NSObject {
         )
         onEmit(segment)
     }
-    
+
     @MainActor
     private func deviceInfo() -> (String?, String?, String?, SpeakerRole) {
         if sessionID.source == .microphone {
@@ -564,7 +587,7 @@ struct AppleSpeechStopTestingOperations {
 @MainActor
 final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
     let providerName = "Apple Speech Session Manager"
-    
+
     static let maximumPendingTranscriptEvents = 64
     static let maximumTranscriptTextBytes = 64 * 1_024
 
@@ -655,7 +678,7 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
     var systemAudioCaptureReceiver: any SystemAudioBufferDelegate { systemReceiver ?? inactiveReceiver }
     var routeRecoveryTaskForTesting: Task<Void, Never>? { routeRecoveryTask }
     var terminalError: Error? { transcriptOutput?.terminalError }
-    
+
     private(set) var microphoneSession: AppleSpeechTranscriptionSession?
     private(set) var systemAudioSession: AppleSpeechTranscriptionSession?
 
@@ -710,16 +733,16 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
         guard !retiringSessions.contains(where: { $0 === session }) else { return }
         retiringSessions.append(session)
     }
-    
+
     private var isRecording = false
     private var captureMode: AudioCaptureMode = .microphoneAndSystem
     private var requiresOnDeviceRecognition = false
     private var currentParentSessionID: String?
-    
+
     // Callback to let AppState know that session parameters changed (useful for diagnostics update triggers)
     var onSessionStateChanged: (@MainActor () -> Void)?
     var onRuntimeEvent: (@MainActor (TranscriptRuntimeEvent) -> Void)?
-    
+
     var segments: AsyncStream<TranscriptSegment> {
         if transcriptOutput == nil { resetStream() }
         return transcriptOutput!.stream
@@ -787,11 +810,11 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
         self.usesControlledSystemCapture = systemAudioCaptureService != nil
         super.init()
     }
-    
+
     func start(sessionID: String) async throws {
         try await start(sessionID: sessionID, captureMode: .microphoneAndSystem)
     }
-    
+
     func start(sessionID: String, captureMode: AudioCaptureMode) async throws {
         try await start(sessionID: sessionID, captureMode: captureMode, requiresOnDeviceRecognition: false)
     }
@@ -819,14 +842,14 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
             !Task.isCancelled else { throw CancellationError() }
         if let captureCleanupFailure { throw captureCleanupFailure }
         currentCaptureRevision = captureRevision
-        
+
         self.currentParentSessionID = sessionID
         self.captureMode = captureMode
         self.requiresOnDeviceRecognition = requiresOnDeviceRecognition
         self.isRecording = true
-        
-        print("[DualAudio] mode = \(captureMode.rawValue)")
-        
+
+        PrivacySafeLogger.appleSpeechCaptureStarted(mode: captureMode)
+
         #if DEBUG
         let isTesting = ProcessInfo.processInfo.processName.localizedCaseInsensitiveContains("test") ||
                         ProcessInfo.processInfo.environment["SWIFT_TESTING"] != nil ||
@@ -834,13 +857,13 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
         #else
         let isTesting = false
         #endif
-        
+
         let micRequired = (captureMode == .microphoneOnly || captureMode == .microphoneAndSystem)
         let systemRequired = (captureMode == .systemAudioOnly || captureMode == .microphoneAndSystem)
-        
+
         do {
             if micRequired {
-                print("[DualAudio] starting mic capture")
+                PrivacySafeLogger.appleSpeechMicrophoneCaptureStarted()
                 let micSessionID = AudioTranscriptionSessionID(source: .microphone)
                 let session = AppleSpeechTranscriptionSession(
                     sessionID: micSessionID,
@@ -879,7 +902,7 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
             }
 
             if systemRequired {
-                print("[DualAudio] starting system capture")
+                PrivacySafeLogger.appleSpeechSystemAudioCaptureStarted()
                 let systemSessionID = AudioTranscriptionSessionID(source: .systemAudio)
                 let session = AppleSpeechTranscriptionSession(
                     sessionID: systemSessionID,
@@ -932,7 +955,7 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
                 let sysActive = systemAudioSession?.isRecognitionActive == true
                 if !micActive || !sysActive {
                     let errorMsg = "Apple Speech could not run two concurrent transcription streams. Use System Audio Only / Manual Capture or configure an alternate ASR provider."
-                    print("[DualAudio] Concurrent session guard failed! micActive: \(micActive), sysActive: \(sysActive)")
+                    PrivacySafeLogger.appleSpeechConcurrentSessionGuard(microphoneActive: micActive, systemActive: sysActive)
                     throw TranscriptionError.unavailable(errorMsg)
                 }
             }
@@ -981,7 +1004,7 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
         systemReceiver = makeNativeReceiver(session: session, captureRevision: captureRevision)
     }
     #endif
-    
+
     func stop() { stop(retryFailedResource: true) }
 
     func stop(retryFailedResource: Bool) {
@@ -1044,7 +1067,7 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
         if let microphone { retainStoppedSession(microphone); microphone.stop() }
         if let system { retainStoppedSession(system); system.stop() }
     }
-    
+
     private func handleSessionFailure(_ error: Error, captureRevision: UInt64) {
         guard captureFence.isCurrent(captureRevision) else { return }
         // Recognition failure has already closed its exact input. Close only
@@ -1192,7 +1215,7 @@ final class AppleSpeechTranscriptionService: NSObject, TranscriptionProvider {
                 guard let self, self.captureFence.isCurrent(captureRevision), !Task.isCancelled,
                     self.microphoneSession === session else { return }
                 self.handleSessionFailure(error, captureRevision: captureRevision)
-                print("[DualAudio] Failed to recover microphone speech session: code=\((error as NSError).code)")
+                PrivacySafeLogger.audioFailure(operation: .appleSpeechMicrophoneRecovery, code: (error as NSError).code)
             }
         }
     }

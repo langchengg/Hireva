@@ -502,12 +502,24 @@ extension ParakeetRuntimeClient {
     }
 }
 
+enum ParakeetHelperFailureCode: String, Codable, Equatable {
+    case runtimeFailure = "runtime_failure"
+    case modelFileUnavailable = "model_file_unavailable"
+    case modelLockUnavailable = "model_lock_unavailable"
+    case recognizerInitializationFailed = "recognizer_initialization_failed"
+    case inputProtocolFailure = "input_protocol_failure"
+    case queueLimitExceeded = "queue_limit_exceeded"
+    case audioFileUnavailable = "audio_file_unavailable"
+    case runtimeConflict = "runtime_conflict"
+}
+
 enum ParakeetSidecarError: LocalizedError, Equatable {
     case executableNotConfigured
-    case launchFailed(String)
-    case invalidEvent(String)
+    case launchFailed(code: Int)
+    case invalidEvent(byteCount: Int)
     case exited(Int32)
-    case healthCheckFailed(String)
+    case healthCheckFailed
+    case helperFailure(ParakeetHelperFailureCode)
     case outputLineTooLong(channel: String, maximumBytes: Int)
     case transcriptBufferOverflow(maximumEvents: Int)
     case transcriptTooLarge(maximumBytes: Int)
@@ -518,14 +530,16 @@ enum ParakeetSidecarError: LocalizedError, Equatable {
         switch self {
         case .executableNotConfigured:
             return "Parakeet sidecar executable is not configured."
-        case .launchFailed(let message):
-            return "Parakeet sidecar failed to launch: \(message)"
-        case .invalidEvent(let line):
-            return "Parakeet sidecar emitted invalid transcript JSON: \(line)"
+        case .launchFailed(let code):
+            return "Parakeet sidecar failed to launch (code \(code))."
+        case .invalidEvent(let byteCount):
+            return "Parakeet sidecar emitted invalid transcript JSON (\(byteCount) bytes)."
         case .exited(let code):
             return "Parakeet sidecar exited with code \(code)."
-        case .healthCheckFailed(let message):
-            return "Parakeet runtime health check failed: \(message)"
+        case .healthCheckFailed:
+            return "Parakeet runtime health check failed."
+        case .helperFailure(let code):
+            return "Parakeet native helper failed (\(code.rawValue))."
         case .outputLineTooLong(let channel, let maximumBytes):
             return "Parakeet \(channel) line exceeded \(maximumBytes) bytes."
         case .transcriptBufferOverflow(let maximumEvents):
@@ -589,6 +603,10 @@ private final class ParakeetLineBuffer: Sendable {
 }
 
 private final class ParakeetOutputStreamState: Sendable {
+    private struct HelperErrorFrame: Decodable {
+        let type: String
+        let code: String
+    }
     private struct TerminalState: Sendable {
         var finished = false
         var stdoutEOF = false
@@ -680,11 +698,15 @@ private final class ParakeetOutputStreamState: Sendable {
     func receiveStderr(_ data: Data, from handle: FileHandle,
         configurationContext: (sessionID: String, captureMode: String, helperPID: Int32, generation: Int)? = nil) {
         func record(_ line: String) {
-            print("[ParakeetSidecar] stderr characters=\(line.count)")
+            PrivacySafeLogger.parakeetHelperDiagnostic(byteCount: line.utf8.count)
             guard !isFinished, let context = configurationContext,
-                  let json = ParakeetSidecarRuntimeClient.redactedConfigurationAcknowledgement(
+                  let mode = AudioCaptureMode(rawValue: context.captureMode),
+                  let configuration = ParakeetSidecarRuntimeClient.validatedConfigurationAcknowledgement(
                     line, sessionID: context.sessionID, captureMode: context.captureMode, helperPID: context.helperPID) else { return }
-            print("[ParakeetSidecar] recognizer_config generation=\(context.generation) \(json)")
+            PrivacySafeLogger.parakeetRecognizerConfiguration(
+                generation: context.generation, helperPID: context.helperPID, mode: mode,
+                modifiedBeamSearch: configuration.modifiedBeamSearch, numThreads: configuration.numThreads,
+                hotwordsScore: configuration.hotwordsScore, hasHotwordsConfiguration: configuration.biased)
         }
         guard !data.isEmpty else {
             handle.readabilityHandler = nil
@@ -735,18 +757,25 @@ private final class ParakeetOutputStreamState: Sendable {
     private func emit(_ line: String) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        guard let data = trimmed.data(using: .utf8),
-              let event = try? JSONDecoder().decode(ParakeetTranscriptEvent.self, from: data) else {
-            finish(ParakeetSidecarError.invalidEvent(line))
+        guard let data = trimmed.data(using: .utf8) else {
+            finish(ParakeetSidecarError.invalidEvent(byteCount: line.utf8.count))
             return
         }
-        guard !isFinished else { return }
-        if case .dropped = continuation.yield(event) {
-            // An accepted final remains buffered in order. The rejected next
-            // event is an explicit failure, never silent transcript loss.
-            finish(ParakeetSidecarError.transcriptBufferOverflow(
-                maximumEvents: ParakeetSidecarRuntimeClient.maximumPendingTranscriptEvents))
+        if let event = try? JSONDecoder().decode(ParakeetTranscriptEvent.self, from: data) {
+            guard !isFinished else { return }
+            if case .dropped = continuation.yield(event) {
+                finish(ParakeetSidecarError.transcriptBufferOverflow(
+                    maximumEvents: ParakeetSidecarRuntimeClient.maximumPendingTranscriptEvents))
+            }
+            return
         }
+        if let frame = try? JSONDecoder().decode(HelperErrorFrame.self, from: data),
+           frame.type == "error" {
+            let code = ParakeetHelperFailureCode(rawValue: frame.code) ?? .runtimeFailure
+            finish(ParakeetSidecarError.helperFailure(code))
+            return
+        }
+        finish(ParakeetSidecarError.invalidEvent(byteCount: line.utf8.count))
     }
 
     var isFinished: Bool { terminal.withLock { $0.finished } }
@@ -923,10 +952,10 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
         }
         let executable = FileManager.default.isExecutableFile(atPath: executableURL.path)
         guard executable else {
-            return .unavailable(path: executableURL.path, error: "Helper is not executable")
+            return .unavailable(path: Self.helperLocationLabel(executableURL), error: "Helper is not executable")
         }
         if let error = runtimeCompatibilityError(executableURL) {
-            let diagnostics = ParakeetRuntimeDiagnostics.unavailable(path: executableURL.path, error: error)
+            let diagnostics = ParakeetRuntimeDiagnostics.unavailable(path: Self.helperLocationLabel(executableURL), error: error)
             healthCheckDiagnosticsObserver?(diagnostics)
             return diagnostics
         }
@@ -959,19 +988,19 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
         }
         try Task.checkCancellation()
         if let error = runtimeCompatibilityError(executableURL) {
-            throw ParakeetSidecarError.healthCheckFailed(error)
+            throw ParakeetSidecarError.healthCheckFailed
         }
         await stop()
         if let cleanupFailure { throw cleanupFailure }
         try withInputStateLock { state in
             guard state.process == nil, state.vocabularyDirectory == nil else {
-                throw ParakeetSidecarError.launchFailed("The previous Parakeet helper has not fully exited and drained.")
+                throw ParakeetSidecarError.launchFailed(code: Int(EBUSY))
             }
         }
 
         guard config.contextualStrings.count <= 32,
               config.contextualStrings.allSatisfy(ASRConfig.isValidContextualTerm) else {
-            throw ParakeetSidecarError.launchFailed("Invalid contextual vocabulary; use at most 32 short English terms.")
+            throw ParakeetSidecarError.launchFailed(code: Int(EINVAL))
         }
         let vocabularyDirectory: URL?
         if !config.contextualStrings.isEmpty {
@@ -983,7 +1012,7 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
                 contents: Data((config.contextualStrings.joined(separator: "\n") + "\n").utf8),
                 attributes: [.posixPermissions: 0o600]) else {
                 discardUnlaunchedVocabulary(directory)
-                throw ParakeetSidecarError.launchFailed("Could not prepare contextual vocabulary.")
+                throw ParakeetSidecarError.launchFailed(code: Int(EIO))
             }
         } else { vocabularyDirectory = nil }
 
@@ -1027,7 +1056,7 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
                 // Competing starts cannot overwrite an owned process or adopt
                 // a helper whose previous cleanup did not complete.
                 guard state.process == nil else {
-                    throw ParakeetSidecarError.launchFailed("The previous Parakeet helper has not fully exited and drained.")
+                    throw ParakeetSidecarError.launchFailed(code: Int(EBUSY))
                 }
                 try Task.checkCancellation()
                 try process.run()
@@ -1057,7 +1086,9 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
             process.terminationHandler = nil
             outputState.finish(error)
             if let vocabularyDirectory { discardUnlaunchedVocabulary(vocabularyDirectory) }
-            throw ParakeetSidecarError.launchFailed(error.localizedDescription)
+            let code = (error as NSError).code
+            PrivacySafeLogger.audioFailure(operation: .parakeetHelperLaunch, code: code)
+            throw ParakeetSidecarError.launchFailed(code: code)
         }
 
         let stdoutHandle = stdout.fileHandleForReading
@@ -1112,6 +1143,13 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
     // Accept only the helper's public submitted-config scalars; never raw stderr.
     static func redactedConfigurationAcknowledgement(_ line: String, sessionID: String,
         captureMode: String, helperPID: Int32) -> String? {
+        validatedConfigurationAcknowledgement(line, sessionID: sessionID,
+            captureMode: captureMode, helperPID: helperPID)?.json
+    }
+
+    fileprivate static func validatedConfigurationAcknowledgement(_ line: String, sessionID: String,
+        captureMode: String, helperPID: Int32)
+        -> (json: String, modifiedBeamSearch: Bool, numThreads: Int, hotwordsScore: Double, biased: Bool)? {
         let expected: [String: LocalJSONValue] = [
             "type": .string("recognizer_configuration"), "schemaVersion": .number(1),
             "configurationScope": .string("submitted_after_successful_create"), "creationSucceeded": .boolean(true),
@@ -1132,8 +1170,9 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
               fields["modelingUnit"] == (biased ? .string("bpe") : .null),
               biased ? method == "modified_beam_search" : score == 0,
               let safeData = try? JSONEncoder().encode(LocalJSONValue.object(fields)),
-              safeData.count <= 2_048 else { return nil }
-        return String(data: safeData, encoding: .utf8)
+              safeData.count <= 2_048,
+              let json = String(data: safeData, encoding: .utf8) else { return nil }
+        return (json, method == "modified_beam_search", Int(threads), score, biased)
     }
 
     private static func configureOutputReader(_ handle: FileHandle) throws {
@@ -1207,7 +1246,7 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
                         $0.acceptsAudio && generation == $0.streamGeneration
                     }
                     if currentStreamStillOwnsInput {
-                        print("[ParakeetSidecar] Failed to write audio chunk: code=\((error as NSError).code)")
+                        PrivacySafeLogger.audioFailure(operation: .parakeetAudioWrite, code: (error as NSError).code)
                     }
                 }
             }
@@ -1259,9 +1298,9 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
                 try commit(data, generation, truncated, audioWriterDiagnostics())
             }
         } catch is CancellationError {
-            print("[VerificationPCM] discarded revoked generation=\(generation)")
+            PrivacySafeLogger.verificationPCMFinished(generation: generation, outcome: .discardedRevoked)
         } catch {
-            print("[VerificationPCM] commit failed generation=\(generation) code=\((error as NSError).code)")
+            PrivacySafeLogger.verificationPCMFinished(generation: generation, outcome: .commitFailed, code: (error as NSError).code)
         }
     }
 
@@ -1331,16 +1370,20 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
                     // Do not manufacture normal EOF after a timer. A failed
                     // finite drain retains this exact Process/handle ownership.
                     if !outputDrained {
-                        print("[ParakeetSidecar] exited helper output drain incomplete generation=\(generation)")
+                        PrivacySafeLogger.parakeetCleanupIncomplete(stage: .outputDrain, generation: generation,
+                            helperPID: stoppingProcess.processIdentifier, processExited: exited, writerDrained: drained)
                     }
                 } else {
-                    print("[ParakeetSidecar] helper cleanup incomplete pid=\(stoppingProcess.processIdentifier) exited=\(exited) writerDrained=\(drained)")
+                    PrivacySafeLogger.parakeetCleanupIncomplete(stage: .process, generation: generation,
+                        helperPID: stoppingProcess.processIdentifier, processExited: exited, writerDrained: drained)
                 }
                 let vocabularyRemoved: Bool
                 if exited && drained && outputDrained, let stoppingVocabulary {
                     do { try FileManager.default.removeItem(at: stoppingVocabulary) }
                     catch {
-                        print("[ParakeetSidecar] vocabulary cleanup incomplete generation=\(generation)")
+                        PrivacySafeLogger.parakeetCleanupIncomplete(stage: .vocabulary, generation: generation,
+                            helperPID: stoppingProcess.processIdentifier, processExited: exited, writerDrained: drained,
+                            code: (error as NSError).code)
                     }
                     vocabularyRemoved = !FileManager.default.fileExists(atPath: stoppingVocabulary.path)
                 } else { vocabularyRemoved = stoppingVocabulary == nil }
@@ -1550,7 +1593,7 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
         delayProvider: any DelayProvider
     ) async -> ParakeetRuntimeDiagnostics {
         guard !Task.isCancelled else {
-            return .unavailable(path: executableURL.path, error: "Health check cancelled")
+            return .unavailable(path: Self.helperLocationLabel(executableURL), error: "Health check cancelled")
         }
         // This process and its callbacks belong only to this invocation. They
         // never share the live transcription process or stop a later check.
@@ -1594,8 +1637,9 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
             try Task.checkCancellation()
             try process.run()
         } catch {
-            let reason = error is CancellationError ? "Health check cancelled" : error.localizedDescription
-            return .unavailable(path: executableURL.path, error: reason)
+            let code = (error as NSError).code
+            PrivacySafeLogger.audioFailure(operation: .parakeetHelperHealth, code: code)
+            return .unavailable(path: helperLocationLabel(executableURL), error: "Helper launch failed (code \(code))")
         }
 
         let deadline = Task<Void, Never> {
@@ -1663,38 +1707,43 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
         let (exited, readersFinished) = await cleanup.value
         guard exited else {
             let reason = failure?.localizedDescription ?? "Health check failed"
-            return .unavailable(path: executableURL.path,
+            return .unavailable(path: Self.helperLocationLabel(executableURL),
                 error: "\(reason); helper cleanup incomplete pid=\(process.processIdentifier)")
         }
         guard readersFinished else {
             let reason = failure?.localizedDescription ?? "Health check failed"
-            return .unavailable(path: executableURL.path,
+            return .unavailable(path: Self.helperLocationLabel(executableURL),
                 error: "\(reason); \(HealthCheckFailure.readerCleanupTimeout.localizedDescription)")
         }
         if Task.isCancelled || failure.map({ $0 is CancellationError }) == true {
-            return .unavailable(path: executableURL.path, error: "Health check cancelled")
+            return .unavailable(path: Self.helperLocationLabel(executableURL), error: "Health check cancelled")
         }
         if let failure {
-            return .unavailable(path: executableURL.path, error: failure.localizedDescription)
+            return .unavailable(path: Self.helperLocationLabel(executableURL), error: failure.localizedDescription)
         }
         guard process.terminationStatus == 0 else {
-            let message = String(data: errorOutput, encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let frame = try? JSONDecoder().decode(HelperFailureFrame.self, from: output)
+            let code = frame?.type == "error"
+                ? frame.flatMap { ParakeetHelperFailureCode(rawValue: $0.code) } ?? .runtimeFailure
+                : .runtimeFailure
             return .unavailable(
-                path: executableURL.path,
-                error: message?.isEmpty == false ? message : "Helper exited with \(process.terminationStatus)"
+                path: helperLocationLabel(executableURL),
+                error: "Helper failed (\(code.rawValue))"
             )
         }
         guard let health = try? JSONDecoder().decode(HelperHealth.self, from: output),
               health.status == "ok",
               health.source == ASRSource.localParakeetASR.rawValue,
-              health.runtimeMode == "bundled_native" else {
-            return .unavailable(path: executableURL.path, error: "Invalid helper health response")
+              health.runtimeMode == "bundled_native",
+              [health.runtimeVersion, health.sherpaVersion, health.onnxRuntimeVersion]
+                .allSatisfy(isSafeRuntimeToken),
+              ["not_probed", "ready"].contains(health.modelStatus) else {
+            return .unavailable(path: helperLocationLabel(executableURL), error: "Invalid helper health response")
         }
         guard health.architecture == currentArchitecture else {
             return .unavailable(
-                path: executableURL.path,
-                error: "Helper architecture \(health.architecture) does not match \(currentArchitecture)"
+                path: helperLocationLabel(executableURL),
+                error: "Helper architecture does not match this Mac"
             )
         }
         let bundlePath = Bundle.main.bundleURL.standardizedFileURL.path
@@ -1702,7 +1751,7 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
         let bundled = helperPath.hasPrefix(bundlePath + "/Contents/Helpers/")
         return ParakeetRuntimeDiagnostics(
             runtimeMode: health.runtimeMode,
-            helperPath: helperPath,
+            helperPath: bundled ? "Bundled helper" : "Development helper",
             helperBundled: bundled,
             helperExecutable: true,
             helperArchitecture: health.architecture,
@@ -1792,10 +1841,27 @@ final class ParakeetSidecarRuntimeClient: ParakeetRuntimeClient, Sendable {
         return !process.isRunning
     }
 
+    private struct HelperFailureFrame: Decodable {
+        let type: String
+        let code: String
+    }
+
+    private static func helperLocationLabel(_ executableURL: URL) -> String {
+        let bundlePath = Bundle.main.bundleURL.standardizedFileURL.path
+        let helperPath = executableURL.standardizedFileURL.path
+        return helperPath.hasPrefix(bundlePath + "/Contents/Helpers/")
+            ? "Bundled helper"
+            : "Development helper"
+    }
+
+    private static func isSafeRuntimeToken(_ value: String) -> Bool {
+        value.range(of: #"^[A-Za-z0-9._-]{1,32}$"#, options: .regularExpression) != nil
+    }
+
     private static func minimalRuntimeEnvironment() -> [String: String] {
         let environment = ProcessInfo.processInfo.environment
         var result = [
-            "HOME": environment["HOME"] ?? NSHomeDirectory(),
+            "HOME": "/var/empty",
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
             "LC_CTYPE": "UTF-8"
         ]

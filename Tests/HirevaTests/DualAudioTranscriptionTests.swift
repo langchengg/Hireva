@@ -3,6 +3,8 @@ import Foundation
 import Testing
 @testable import Hireva
 
+// All people, employers, and project scenarios in this file are synthetic.
+
 @Suite(.serialized)
 @MainActor
 struct DualAudioTranscriptionTests {
@@ -10,8 +12,15 @@ struct DualAudioTranscriptionTests {
         let description: String
     }
 
+    private struct InjectedCaptureFailure: LocalizedError {
+        let errorDescription: String?
+    }
+
     private final class MockPermissionService: PermissionService {
         override func checkMicrophonePermission() -> MicrophonePermissionState { .authorized }
+        override func speechStatus() -> PermissionState { .granted }
+        override func requestMicrophonePermission() async -> MicrophonePermissionState { .authorized }
+        override func requestSpeechRecognition() async -> PermissionState { .granted }
 
         override func snapshot() -> PermissionSnapshot {
             PermissionSnapshot(
@@ -32,7 +41,7 @@ struct DualAudioTranscriptionTests {
         return try AppDatabase(path: directory.appendingPathComponent("test.sqlite"))
     }
 
-    private func makeAppState() throws -> AppState {
+    private func makeAppState(systemAudioCaptureService: ScreenCaptureKitSystemAudioCaptureService? = nil) throws -> AppState {
         let database = try makeTemporaryDatabase()
         try prepareReadyContext(in: database)
         let settings = SettingsRepository(database: database)
@@ -42,12 +51,14 @@ struct DualAudioTranscriptionTests {
         }
         let appState = AppState(
             database: database,
+            questionRoutingProvider: HermeticQuestionRoutingProvider(),
             llmRouter: LLMRouter(
                 settingsRepository: settings,
                 clients: [.deepSeek: DualAudioLLMClient()]
             ),
             permissionService: MockPermissionService(),
             keychainService: KeychainService(store: InMemoryMockKeychainStore()),
+            systemAudioCaptureService: systemAudioCaptureService,
             dialogueDefaults: nil
         )
         appState.answerProviderModeOverride = .deepSeekPrimary
@@ -60,7 +71,7 @@ struct DualAudioTranscriptionTests {
         let cv = try documents.saveDocument(
             type: .cv,
             title: "Dual Audio Candidate",
-            content: String(repeating: "Built deterministic Swift audio pipeline tests for robotics interview software. ", count: 8)
+            content: String(repeating: "Built deterministic Swift audio pipeline tests for distributed-systems interview software. ", count: 8)
         )
         let role = try documents.saveDocument(
             type: .jobDescription,
@@ -75,7 +86,7 @@ struct DualAudioTranscriptionTests {
             education: [],
             experience: [evidence(
                 id: "dual-audio-experience",
-                statement: "Built deterministic Swift audio pipeline tests for robotics interview software.",
+                statement: "Built deterministic Swift audio pipeline tests for distributed-systems interview software.",
                 documentID: cv.id,
                 type: .experience
             )],
@@ -203,7 +214,7 @@ struct DualAudioTranscriptionTests {
             ownedCollector = collector
 
             systemSession.simulateEmit(
-                text: "Could you explain your LeoRover project from end to end?",
+                text: "Could you explain your synthetic event-intake service project from end to end?",
                 isFinal: true
             )
             let segments = await collector.value
@@ -249,6 +260,148 @@ struct DualAudioTranscriptionTests {
             throw error
         }
         await stopSimulatedSessions(service)
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func systemInputFailureRollsBackMicrophoneAndBothRecognitionSessions() async throws {
+        let native = MergedDualAudioStream(failStart: true)
+        let capture = ScreenCaptureKitSystemAudioCaptureService(streamFactory: { native })
+        let service = AppleSpeechTranscriptionService(stopTestingOperations: nil,
+            pcmTestingOperations: .init(append: { _ in }, endAudio: {}),
+            systemAudioCaptureService: capture)
+        var preparedMicrophone: AppleSpeechTranscriptionSession?
+        var preparedSystem: AppleSpeechTranscriptionSession?
+        native.onStart = {
+            preparedMicrophone = service.microphoneSession
+            preparedSystem = service.systemAudioSession
+        }
+        @MainActor func cleanup() async {
+            native.onStart = nil
+            service.stop()
+            await service.finishStoppingAudioInput()
+            capture.stopSystemAudioCapture()
+            try? await capture.finishStoppingSystemAudioCapture()
+        }
+        do {
+            var rejected = false
+            do { try await service.start(sessionID: "dual-start-rollback", captureMode: .microphoneAndSystem) }
+            catch { rejected = true }
+            try #require(rejected)
+            await service.finishStoppingAudioInput()
+            #expect(preparedMicrophone != nil)
+            #expect(preparedSystem != nil)
+            #expect(preparedMicrophone?.isRecognitionActive == false)
+            #expect(preparedSystem?.isRecognitionActive == false)
+            #expect(service.microphoneSession == nil)
+            #expect(service.systemAudioSession == nil)
+            #expect(!service.hasUnreleasedAudioInput)
+            #expect(!capture.hasOwnedCaptureRuntime)
+            #expect(native.startCalls == 1)
+            #expect(native.stopCalls == 1)
+            #expect(!native.running)
+            service.stop(); service.stop()
+            await service.finishStoppingAudioInput()
+            #expect(native.stopCalls == 1)
+            await cleanup()
+        } catch { await cleanup(); throw error }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func appStateStartupFailureClearsProviderAndEndsNewSession() async throws {
+        let native = MergedDualAudioStream(failStart: true)
+        let capture = ScreenCaptureKitSystemAudioCaptureService(streamFactory: { native })
+        let appState = try makeAppState(systemAudioCaptureService: capture)
+        var registeredService: AppleSpeechTranscriptionService?
+        var hookCalls = 0
+        var startup: Task<Void, Never>?
+        @MainActor func cleanup() async {
+            appState.liveASRWillStart = nil
+            startup?.cancel()
+            await startup?.value
+            await appState.shutdownForTesting()
+            try? appState.database.close()
+        }
+        do {
+            appState.setSelectedASRProvider(.appleSpeech)
+            var settings = appState.settings
+            // Failure is injected at the registered provider boundary, before
+            // any Speech, microphone, or system-audio capture can start.
+            settings.audioCaptureMode = .microphoneOnly
+            settings.saveTranscriptsLocally = true
+            appState.saveSettings(settings)
+            appState.liveASRWillStart = { provider, mode in
+                #expect(provider == .appleSpeech)
+                #expect(mode == .microphoneOnly)
+                hookCalls += 1
+                registeredService = appState.appleSpeechService
+                throw InjectedCaptureFailure(errorDescription: "Synthetic registered Apple startup failure")
+            }
+            appState.startListening(mode: .microphone)
+            startup = try #require(appState.captureStartupTask)
+            await startup?.value
+            await appState.captureTeardownTask?.value
+            #expect(hookCalls == 1)
+            let service = try #require(registeredService)
+            if case .error = appState.currentCaptureRuntimeState { }
+            else { Issue.record("Registered Apple startup failure must publish an explicit error") }
+            #expect(appState.captureStartupTask == nil)
+            #expect(appState.captureStartupID == nil)
+            #expect(appState.appleSpeechService == nil)
+            #expect(appState.activeTranscriptionProvider == nil)
+            #expect(appState.activeASRProviderID == nil)
+            #expect(service.microphoneSession == nil)
+            #expect(service.systemAudioSession == nil)
+            #expect(!service.hasUnreleasedAudioInput)
+            #expect(native.startCalls == 0)
+            let failedSession = try #require(appState.currentSession)
+            let persisted = try #require(try appState.sessionRepository.session(id: failedSession.id))
+            #expect(persisted.endedAt != nil)
+            await cleanup()
+        } catch { await cleanup(); throw error }
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func microphoneRecoveryFailureEndsOwnedOutputAndReleasesSessions() async throws {
+        let service = AppleSpeechTranscriptionService(stopTestingOperations: .init(
+            unregisterMicrophone: { _ in }, unregisterSystemAudio: { _ in }, stopSystemAudio: {}))
+        let manager = AudioEngineManager(testingOperations: .init(
+            installAndPrepareTap: {}, start: {}, stop: {}, removeTap: {}, reset: {}, isRunning: { false }))
+        let provider = AppleSpeechASRProvider(service: service)
+        var recovery: Task<Void, Never>?
+        @MainActor func cleanup() async {
+            recovery?.cancel()
+            await recovery?.value
+            await provider.stopTranscription()
+            service.stop()
+            await service.finishStoppingAudioInput()
+        }
+        do {
+            let stream = try await provider.startTranscription(config: .init(
+                sessionID: "route-recovery-rollback", captureMode: .microphoneOnly))
+            let old = try #require(service.microphoneSession)
+            service.audioEngineManagerDidRestartAfterRouteChange(manager)
+            let registeredRecovery: Task<Void, Never> = try #require(service.routeRecoveryTaskForTesting)
+            recovery = registeredRecovery
+            await recovery?.value
+            let replacement = try #require(service.microphoneSession)
+            #expect(replacement !== old)
+            #expect(replacement.isRecognitionActive)
+            // The recovered request's actual native error entry delivers its
+            // terminal cause through the existing output/provider owner.
+            replacement.receiveRecognitionError(
+                InjectedCaptureFailure(errorDescription: "Synthetic recovered microphone failure"),
+                recognitionTaskID: replacement.recognitionTaskIDForTesting)
+            var failed = false
+            do { for try await _ in stream { } }
+            catch { failed = true }
+            #expect(failed)
+            await provider.waitForCurrentTranscriptionEnd()
+            #expect(!provider.hasOwnedTranscriptionWork)
+            #expect(service.microphoneSession == nil)
+            #expect(service.systemAudioSession == nil)
+            #expect(!service.hasUnreleasedAudioInput)
+            await cleanup()
+        } catch { await cleanup(); throw error }
     }
 
     @Test
@@ -392,7 +545,7 @@ struct DualAudioTranscriptionTests {
             sessionID: "dual-audio-gating",
             source: .systemAudio,
             speaker: .interviewer,
-            text: "Can you describe your robotics projects?"
+            text: "Can you describe your distributed-systems projects?"
         )
         appState.last10SegmentsDiagnostics.removeAll()
         await appState.handleTranscriptSegment(systemSegment)
@@ -420,7 +573,7 @@ struct DualAudioTranscriptionTests {
             sessionID: session.id,
             source: .systemAudio,
             speaker: .interviewer,
-            text: "Can you describe your robotics projects?",
+            text: "Can you describe your distributed-systems projects?",
             recognitionIsFinal: true
         ))
 
@@ -456,15 +609,15 @@ struct DualAudioTranscriptionTests {
             }
             ownedCollector = collector
 
-            micSession.simulateEmit(text: "This is my complete candidate answer regarding robotics experience", isFinal: false)
+            micSession.simulateEmit(text: "This is my complete candidate answer regarding distributed-systems experience", isFinal: false)
             micSession.simulateEmit(text: "Take", isFinal: true)
             try await waitUntil("partial and truncated final segments") { segments.count == 2 }
 
-            #expect(micSession.lastPartialTranscript == "This is my complete candidate answer regarding robotics experience")
+            #expect(micSession.lastPartialTranscript == "This is my complete candidate answer regarding distributed-systems experience")
             #expect(micSession.lastFinalTranscript == "Take")
-            #expect(micSession.bestTranscriptUsed == "This is my complete candidate answer regarding robotics experience")
+            #expect(micSession.bestTranscriptUsed == "This is my complete candidate answer regarding distributed-systems experience")
             #expect(micSession.finalizationReason == "final much shorter than recent partial")
-            #expect(segments.last?.text == "This is my complete candidate answer regarding robotics experience")
+            #expect(segments.last?.text == "This is my complete candidate answer regarding distributed-systems experience")
         } catch {
             await stopSimulatedSessions(service)
             ownedCollector?.cancel()
@@ -566,28 +719,28 @@ struct DualAudioTranscriptionTests {
             }
             ownedCollector = collector
 
-            micSession.simulateEmit(text: "This is my candidate answer about my robotics project", isFinal: false)
+            micSession.simulateEmit(text: "This is my candidate answer about my service project", isFinal: false)
             micSession.simulateEmit(text: "Take", isFinal: true)
-            micSession.simulateEmit(text: "This is my candidate answer about my robotics project", isFinal: false)
+            micSession.simulateEmit(text: "This is my candidate answer about my service project", isFinal: false)
             micSession.simulateEmit(text: "", isFinal: true)
             micSession.simulateEmit(text: "This is my candidate answer", isFinal: false)
-            micSession.simulateEmit(text: "This is my candidate answer about my robotics project", isFinal: true)
-            systemSession.simulateEmit(text: "Can you tell me about your robotics project?", isFinal: false)
-            systemSession.simulateEmit(text: "Can you tell me about your robotics project?", isFinal: true)
+            micSession.simulateEmit(text: "This is my candidate answer about my service project", isFinal: true)
+            systemSession.simulateEmit(text: "Can you tell me about your service project?", isFinal: false)
+            systemSession.simulateEmit(text: "Can you tell me about your service project?", isFinal: true)
             let (segments, persistenceError) = await collector.value
             if let persistenceError { throw persistenceError }
             #expect(segments.count == 8)
 
-            #expect(micSession.bestTranscriptUsed == "This is my candidate answer about my robotics project")
-            #expect(systemSession.bestTranscriptUsed == "Can you tell me about your robotics project?")
+            #expect(micSession.bestTranscriptUsed == "This is my candidate answer about my service project")
+            #expect(systemSession.bestTranscriptUsed == "Can you tell me about your service project?")
             let savedSegments = try transcriptRepository.segments(sessionID: session.id)
             let segmentIDs = savedSegments.map(\.id)
             #expect(segmentIDs.count == Set(segmentIDs).count)
             #expect(savedSegments.filter { $0.source == .microphone }.contains {
-                $0.text == "This is my candidate answer about my robotics project"
+                $0.text == "This is my candidate answer about my service project"
             })
             #expect(savedSegments.filter { $0.source == .systemAudio }.contains {
-                $0.text == "Can you tell me about your robotics project?"
+                $0.text == "Can you tell me about your service project?"
             })
         } catch {
             await stopSimulatedSessions(service)
@@ -617,7 +770,7 @@ private final class DualAudioLLMClient: LLMClientProtocol {
         let content = """
         {
           "strategy": "Direct Answer",
-          "say_first": "I built deterministic Swift audio pipeline tests for robotics interview software.",
+          "say_first": "I built deterministic Swift audio pipeline tests for distributed-systems interview software.",
           "key_points": ["Tested microphone and system attribution", "Used finite deterministic synchronization"],
           "follow_up_ready": [],
           "confidence": 0.95,
@@ -637,4 +790,24 @@ private final class DualAudioLLMClient: LLMClientProtocol {
     }
 
     func listModels(configuration: LLMProviderConfiguration) async throws -> [LLMModelInfo] { [] }
+}
+
+@MainActor
+private final class MergedDualAudioStream: SystemAudioCaptureStream {
+    private let failStart: Bool
+    var onStart: (@MainActor () -> Void)?
+    private(set) var running = false
+    private(set) var startCalls = 0
+    private(set) var stopCalls = 0
+    init(failStart: Bool) { self.failStart = failStart }
+    func startCapture() async throws {
+        startCalls += 1
+        running = true
+        onStart?()
+        if failStart {
+            throw NSError(domain: "Hireva.SyntheticDualAudioStart", code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Synthetic system input startup failure"])
+        }
+    }
+    func stopCapture() async throws { stopCalls += 1; running = false }
 }

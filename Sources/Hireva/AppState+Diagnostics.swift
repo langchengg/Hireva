@@ -32,7 +32,7 @@ extension AppState {
                 if delay > 2_000 {
                     self.lastLongOperationName = "Main thread appears blocked"
                     self.lastLongOperationStartedAt = previous
-                    print("[AppState] Main thread appears blocked: \(delay) ms")
+                    PrivacySafeLogger.mainThreadStall(delayMS: delay)
                 }
             }
         }
@@ -108,7 +108,7 @@ extension AppState {
         stateBefore: String,
         stateAfter: String,
         reason: String,
-        file: String = #file,
+        file: String = #fileID,
         line: Int = #line,
         function: String = #function
     ) {

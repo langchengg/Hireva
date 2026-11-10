@@ -229,8 +229,8 @@ final class AppState: ObservableObject {
     @Published var latexPollutedChunkCount: Int = 0
     @Published var buildIdentity = BuildIdentity.current()
 
-    var staleBundleWarning: String? {
-        buildIdentity.staleWarning
+    var buildIdentityWarning: String? {
+        buildIdentity.identityWarning
     }
 
     var currentQABinding: QABindingSnapshot {
@@ -353,7 +353,6 @@ final class AppState: ObservableObject {
     @Published public var lastQuestionConfidence: Double = 0.0
     @Published public var lastDetectionShouldTrigger: Bool = false
     @Published public var lastDetectionReason: String = ""
-    @Published public var lastDetectionRawJSON: String = ""
     @Published public var lastDetectionSkipReason: String = ""
     @Published public var ignoredCandidateQuestionCount: Int = 0
     @Published public var ignoredSmallTalkCount: Int = 0
@@ -2166,7 +2165,6 @@ final class AppState: ObservableObject {
             guard acceptsPublication() else { return }
             self.infoAction(ActionID.generateAnswer, title: "First answer visible", message: "Local first answer is visible while the full answer expands.", autoDismissAfter: 3.0, whileCurrent: acceptsPublication)
             guard acceptsPublication() else { return }
-            print("[StreamingASR] Initial first-answer fallback triggered at \(elapsed)ms before provider text was visible.")
             if self.finishVisibleFirstAnswerForQueuedQuestionIfNeeded(
                 generationID: generationID,
                 question: localQuestion,
@@ -2199,14 +2197,11 @@ final class AppState: ObservableObject {
                 retrievalTrace = cached.trace
                 hitCache = true
                 lastRAGOperation = "Relevant context cache hit"
-                print("[PrecomputeRAG] Exact cache hit")
             case .mismatch:
                 lastRAGOperation = "Relevant context cache miss"
-                print("[PrecomputeRAG] Cache miss due to question/intent mismatch. Rerunning retrieval.")
             case .miss(let staleCount):
                 if staleCount > 0 {
                     lastRAGOperation = "Relevant context cache miss"
-                    print("[PrecomputeRAG] Removed \(staleCount) stale cache item(s) for segmentID: \(segmentID).")
                 }
             }
         }
@@ -2498,7 +2493,6 @@ final class AppState: ObservableObject {
             guard acceptsPublication() else { return }
             self.infoAction(ActionID.generateAnswer, title: "First answer visible", message: "Fast local answer is visible while DeepSeek continues.", autoDismissAfter: 3.0, whileCurrent: acceptsPublication)
             guard acceptsPublication() else { return }
-            print("[StreamingASR] Soft fallback triggered at \(elapsed)ms because no DeepSeek text was visible yet.")
             if self.finishVisibleFirstAnswerForQueuedQuestionIfNeeded(
                 generationID: generationID,
                 question: localQuestion,
@@ -2563,7 +2557,7 @@ final class AppState: ObservableObject {
                 self.updateActiveTaskSummary()
                 guard acceptsPublication() else { return false }
                 if let failure {
-                    print("[StreamingASR] Stage A Fast Say-First timed out or failed: code=\((failure as NSError).code)")
+                    PrivacySafeLogger.generationFailure(operation: .stageAFastAnswer, code: (failure as NSError).code)
                 }
                 self.isStreamingSayFirst = false
                 return acceptsPublication()
@@ -2672,9 +2666,7 @@ final class AppState: ObservableObject {
                             return
                         }
                     }
-                    print("[StreamingASR] Soft fallback replaced with late DeepSeek text at \(Int(elapsed * 1000))ms.")
                 } else {
-                    print("[StreamingASR] Soft fallback preserved. Late DeepSeek text rejected (elapsed: \(Int(elapsed * 1000))ms, interacted: \(self.userInteractedWithCard)).")
                     if self.finishVisibleFirstAnswerForQueuedQuestionIfNeeded(
                         generationID: generationID,
                         question: localQuestion,
@@ -2718,7 +2710,7 @@ final class AppState: ObservableObject {
 	                    ragChunkIDs: promptSnapshot.ragChunkIDs,
 	                    ragChunkIntents: promptSnapshot.ragChunkIntents,
 	                    promptTokenEstimate: promptSnapshot.promptTokenEstimate,
-	                    promptContextPreview: promptSnapshot.ragChunkPreviews.joined(separator: "\n"),
+	                    promptContextPreview: nil,
 	                    sayFirstSource: "deepseek_stream",
                     stageATimedOut: false,
                     stageBCompleted: false,
@@ -2812,7 +2804,7 @@ final class AppState: ObservableObject {
                           self.generationCoordinator.canPublish(identity), !Task.isCancelled else { return }
                     self.currentGenerationTelemetry.providerError = failure.localizedDescription
                     guard ownsRecoveryPresentation(identity) else { return }
-                    print("[LocalQwen] Fallback failed: code=\((failure as NSError).code)")
+                    PrivacySafeLogger.generationFailure(operation: .localFallback, code: (failure as NSError).code)
                 })
             if recoveryHandled { return }
 
@@ -3066,7 +3058,7 @@ final class AppState: ObservableObject {
                 self.showFloatingAssistant()
             }
         } catch {
-            print("Failed to save mock database elements: code=\((error as NSError).code)")
+            PrivacySafeLogger.dataFailure(operation: .mockDataSeed, code: (error as NSError).code)
         }
     }
 

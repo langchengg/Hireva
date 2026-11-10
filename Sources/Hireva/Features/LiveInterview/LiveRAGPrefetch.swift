@@ -121,12 +121,11 @@ final class LiveRAGPrefetch {
                     normalizedQuestionText: AnswerRelevancePolicy.normalizedQuestionText(for: request.question),
                     questionIntent: intent)
                 self.enforceCacheBound()
-                print("[PrecomputeRAG] Context cached")
             } catch is CancellationError {
                 // Cancellation closes publication, but the exact worker is
                 // retained until any noncooperative retrieval actually returns.
             } catch {
-                print("[PrecomputeRAG] Background RAG precompute failed: code=\((error as NSError).code)")
+                PrivacySafeLogger.dataFailure(operation: .ragPrecompute, code: (error as NSError).code)
             }
         }
         current = .running(Worker(id: id, task: task))

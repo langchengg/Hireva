@@ -96,6 +96,7 @@ public final class ManualQuestionTranscriptionService: NSObject {
             // A synchronous observer may replace or cancel the old round.
             guard revision == token else { return }
             if final {
+                PrivacySafeLogger.manualAppleSpeechFinal(characters: text.utf16.count)
                 isFinalized = true
                 watchdog?.cancel(); watchdog = nil
                 let completed = completion; completion = nil
@@ -108,7 +109,8 @@ public final class ManualQuestionTranscriptionService: NSObject {
             isFinalized = true
             watchdog?.cancel(); watchdog = nil
             let completed = completion; completion = nil
-            onErrorCallback?(error.localizedDescription)
+            PrivacySafeLogger.audioFailure(operation: .manualAppleSpeech, code: nsError.code)
+            onErrorCallback?("Speech recognition failed (code \(nsError.code)).")
             completed?.finish(.failure(error))
         }
     }
@@ -153,6 +155,7 @@ public final class ManualQuestionTranscriptionService: NSObject {
                     }
                     watchdog = deadline
                     ownedWatchdog = deadline
+                    PrivacySafeLogger.manualAppleSpeechAudioEnded(timeoutSeconds: timeoutSeconds)
                     request?.endAudio()
                 }
             } onCancel: {
@@ -179,6 +182,7 @@ public final class ManualQuestionTranscriptionService: NSObject {
         isFinalized = true
         recognitionTask?.cancel(); recognitionTask = nil
         request?.endAudio(); request = nil
+        PrivacySafeLogger.manualAppleSpeechTimedOut(partialCharacters: latestPartialResult.utf16.count)
         completed.finish(.success(latestPartialResult))
     }
 

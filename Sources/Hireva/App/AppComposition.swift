@@ -130,7 +130,7 @@ enum AppComposition {
     static func makeLocalDataService(repositories: Repositories, keychain: KeychainService) -> LocalDataService {
         LocalDataService(documents: repositories.documents, sessions: repositories.sessions,
             transcripts: repositories.transcripts, suggestions: repositories.suggestions,
-            recaps: repositories.recaps, settings: repositories.settings, keychainService: keychain)
+            recaps: repositories.recaps, keychainService: keychain)
     }
 
     static func makeContextRetrievalService(repository: DocumentRepository,

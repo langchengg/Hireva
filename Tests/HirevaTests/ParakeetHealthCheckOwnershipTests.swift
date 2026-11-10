@@ -26,7 +26,7 @@ struct ParakeetHealthCheckOwnershipTests {
         let diagnostics = await runtime.runtimeDiagnostics()
         #expect(diagnostics.healthStatus == "failed" && diagnostics.lastHealthError == expected)
         #expect(await runtime.probeModel(at: root) == false)
-        await #expect(throws: ParakeetSidecarError.healthCheckFailed(expected)) {
+        await #expect(throws: ParakeetSidecarError.healthCheckFailed) {
             _ = try await runtime.startTranscription(modelDirectory: root,
                 config: ASRConfig(sessionID: "synthetic-old-system", captureMode: .systemAudioOnly))
         }

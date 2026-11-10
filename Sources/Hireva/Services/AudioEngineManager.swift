@@ -257,8 +257,6 @@ public final class AudioEngineManager: Sendable {
 
     /// Performs the safe, safe teardown and dynamic tap rebuild.
     private func rebuildInputTap(reason: String) {
-        print("[AudioEngineManager] Rebuilding input tap due to: \(reason)")
-        
         // 1. Stop engine safely
         stopEngine()
         
@@ -286,7 +284,7 @@ public final class AudioEngineManager: Sendable {
                 // 6. Notify delegates that the audio route changed successfully
                 notifyRouteRestarted()
             } catch {
-                print("[AudioEngineManager] Recovery failed: code=\((error as NSError).code)")
+                PrivacySafeLogger.audioFailure(operation: .audioTapRecovery, code: (error as NSError).code)
                 rollbackFailedStartup()
                 notifyRouteFailed(error: error)
             }
@@ -387,6 +385,16 @@ public final class AudioEngineManager: Sendable {
         for delegate in activeDelegates() {
             delegate.audioEngineManager(self, didFailWith: error)
         }
+    }
+
+    private static func userFacingCaptureError(code: Int) -> NSError {
+        NSError(
+            domain: "AudioEngineManager",
+            code: code,
+            userInfo: [
+                NSLocalizedDescriptionKey: "Microphone audio input could not start. Stop and restart listening."
+            ]
+        )
     }
 }
 

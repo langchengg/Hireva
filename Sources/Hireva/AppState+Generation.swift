@@ -385,7 +385,6 @@ func showImmediateFallbackForActiveGenerationIfNeeded(reason: String) -> Bool {
                 message: "Kept the current answer visible while ignoring non-question system audio.",
                 autoDismissAfter: 3.0, whileCurrent: acceptsPublication)
             guard acceptsPublication() else { return false }
-            print("[SystemAudioClassifier] Immediate fallback shown for active generation after ignoring system audio: \(reason)")
             return true
         }
     )
@@ -734,7 +733,6 @@ private func runManualAnswer(session: InterviewSession, transcript: String,
         }
         saveDetectedQuestionInBackground(question)
         updateDiagnostics {
-            $0.lastDetectedQuestionJSON = detection.question.rawJSON
             $0.lastAPILatencyMS = detection.response.latencyMS
             $0.lastProviderName = detection.response.providerName
             $0.lastProviderModel = detection.response.modelName
@@ -770,7 +768,6 @@ private func runManualAnswer(session: InterviewSession, transcript: String,
 func cancelStageBTask() {
     let hadActiveStageB = stageBTaskActive
     if hadActiveStageB {
-        print("[StageB] Cancelled active background Stage B suggestion task.")
     }
     cancelActiveGenerationForStop()
 }
@@ -1902,7 +1899,7 @@ private func makeSemanticFallbackCard(
         providerBaseURL: "",
         latencyMS: card.latencyMS,
         isLocal: true,
-        rawJSON: card.rawJSON,
+        rawJSON: nil,
         createdAt: Date(),
         questionText: question.questionText,
         transcriptSegmentID: question.transcriptSegmentID,
@@ -1921,7 +1918,7 @@ private func makeSemanticFallbackCard(
         ragChunkIntents: card.ragChunkIntents,
         firstQuestionSuppressedReason: card.firstQuestionSuppressedReason,
         promptTokenEstimate: card.promptTokenEstimate,
-        promptContextPreview: card.promptContextPreview,
+        promptContextPreview: nil,
         mismatchReason: mismatchReason,
         sayFirstSource: "semantic_intent_fallback",
         stageATimedOut: card.stageATimedOut,
@@ -2260,7 +2257,7 @@ private func handleProviderExpansionFailure(
     let triggerPath = context.triggerPath
     let telemetrySource = context.source
     let telemetrySpeaker = context.speaker
-    print("[StreamingASR] Stage B Full SuggestionCard failed or timed out: code=\((error as NSError).code)")
+    PrivacySafeLogger.generationFailure(operation: .stageBFullCard, code: (error as NSError).code)
     let errorMessage = error.localizedDescription
     let timedOut = errorMessage.lowercased().contains("timed out") || errorMessage.lowercased().contains("timeout")
     let jsonParseError = errorMessage.lowercased().contains("json") ? errorMessage : nil
@@ -2284,7 +2281,6 @@ private func handleProviderExpansionFailure(
         currentCaptureRuntimeState = .listening
         addCaptureEvent(name: "listeningRestored", stateBefore: "generating", stateAfter: "listening", reason: "generationFailed")
     } else {
-        print("[CaptureState] Bypassed restoring listening on error: sessionID=\(currentSession?.id ?? "nil"), state=\(currentCaptureRuntimeState), stopReason=\(String(describing: stopReason)), generationID=\(String(describing: currentGenerationID)), anyCaptureRunning=\(anyCaptureRunning)")
     }
 
     if let current = currentSuggestion {
@@ -2784,30 +2780,9 @@ func recordStaleGenerationDiscard(
             }
         }
     }
-    // Attribution contains identities and control state only. Keep stdout
-    // limited to isolated test/automation processes; no transcript or answer.
     if isRunningUnderTestOrAutomation() {
-        let metadata: [String: Any] = [
-            "event": "stale_generation_discard",
-            "source_callback": sourceCallback,
-            "source_file": sourceFile,
-            "source_line": sourceLine,
-            "reason": reason,
-            "counts_as_discarded_answer": countsAsDiscardedAnswer,
-            "attributed_generation_id": identity?.generationID ?? "",
-            "attributed_question_id": identity?.acceptedQuestionID ?? "",
-            "attributed_context_id": identity?.contextSnapshotID ?? "",
-            "current_generation_id": currentGenerationID ?? "",
-            "active_question_id": activeQuestionID ?? "",
-            "current_session_id": currentSession?.id ?? "",
-            "task_cancelled": Task.isCancelled,
-            "terminal": generationUIState.isTerminal,
-            "stale_callback_discard_count": staleCallbackDiscardCount,
-            "stale_answer_discard_count": staleAnswerDiscardCount
-        ]
-        if let data = try? JSONSerialization.data(withJSONObject: metadata, options: [.sortedKeys]) {
-            print("[GenerationOwnership] " + String(decoding: data, as: UTF8.self))
-        }
+        PrivacySafeLogger.staleGenerationDiscard(callbackCount: staleCallbackDiscardCount,
+            answerCount: staleAnswerDiscardCount, terminal: generationUIState.isTerminal)
     }
 }
 
@@ -3608,7 +3583,7 @@ func finishGenerationWithVisibleCard(
         fallback.ragChunkIDs = finalCard.ragChunkIDs
         fallback.ragChunkIntents = finalCard.ragChunkIntents
         fallback.promptTokenEstimate = finalCard.promptTokenEstimate
-        fallback.promptContextPreview = finalCard.promptContextPreview
+        fallback.promptContextPreview = nil
         fallback.stageATimedOut = finalCard.stageATimedOut ?? false
         fallback.stageBCompleted = false
         fallback.stageBStatus = "timed_out"
@@ -3976,7 +3951,20 @@ func applyStageBApplicationPlan(
     }
 
     guard generationCoordinator.canPublish(planIdentity),
-          !generationUIState.isTerminal else { return }
+          !generationUIState.isTerminal else {
+        if terminalGenerationIDs.contains(generationID) ||
+            (generationUIState.generationID == generationID && generationUIState.isTerminal) {
+            recordStaleGenerationResultRejected(
+                sessionID: session.id,
+                oldGenerationID: generationID,
+                oldQuestionText: question.questionText,
+                reason: "stage_b_result_after_terminal_state",
+                oldAcceptedQuestionID: question.id,
+                sourceCallback: "stage_b_application"
+            )
+        }
+        return
+    }
     let requestIDBeforeApplication = generationCoordinator.activeRequest?.id
 
     if plan.action == .discardStaleResult {
@@ -4176,13 +4164,10 @@ func applyStageBApplicationPlan(
     } else if currentGenerationID == generationID && !anyCaptureRunning {
         liveState = .ready
         currentCaptureRuntimeState = .stopped(reason: stopReason)
-    } else {
-        print("[CaptureState] Bypassed restoring listening: sessionID=\(currentSession?.id ?? "nil"), state=\(currentCaptureRuntimeState), stopReason=\(String(describing: stopReason)), generationID=\(String(describing: currentGenerationID)), anyCaptureRunning=\(anyCaptureRunning)")
     }
 
     refreshLatencyAverages()
 
-    print("[StreamingASR] Stage B Full SuggestionCard completed and merged successfully!")
     processNextQueuedAutoQuestionIfIdle()
 }
 
@@ -4539,7 +4524,7 @@ private func localTimeoutFallbackForRejectedPersistence(
     fallback.ragChunkIDs = sourceCard.ragChunkIDs
     fallback.ragChunkIntents = sourceCard.ragChunkIntents
     fallback.promptTokenEstimate = sourceCard.promptTokenEstimate
-    fallback.promptContextPreview = sourceCard.promptContextPreview
+    fallback.promptContextPreview = nil
     fallback.stageATimedOut = sourceCard.stageATimedOut ?? true
     fallback.stageBCompleted = false
     fallback.stageBStatus = "timed_out"

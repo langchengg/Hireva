@@ -56,7 +56,7 @@ struct ManualMissingFrozenConfigurationTests {
             #expect(fixture.app.currentSuggestion == nil)
             #expect(fixture.app.manualCaptureSuggestion == nil)
             #expect(fixture.app.manualCaptureState == .suggestionError(
-                "Manual answer provider at submission is not configured yet."))
+                "Selected provider is not configured yet (provider_not_configured)."))
             #expect(fixture.app.terminalGenerationIDs.contains(generation))
             #expect(!fixture.app.isActionLoading(ActionID.manualGenerate))
             try await fixture.close(tasks)

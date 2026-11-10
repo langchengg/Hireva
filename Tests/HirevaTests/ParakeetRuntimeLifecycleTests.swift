@@ -125,7 +125,7 @@ struct ParakeetRuntimeLifecycleTests {
             let directories = try FileManager.default.contentsOfDirectory(at: helper.directory, includingPropertiesForKeys: nil)
                 .filter { $0.lastPathComponent.hasPrefix("ParakeetVocabulary-") }
             #expect(streams.count == 1 && failures.count == 1)
-            #expect(failures.allSatisfy { $0.localizedDescription.contains("has not fully exited and drained") })
+            #expect(failures.allSatisfy { ($0 as? ParakeetSidecarError) == .launchFailed(code: Int(EBUSY)) })
             #expect(directories.count == 1)
             helper.releaseAll()
             await runtime.stop()

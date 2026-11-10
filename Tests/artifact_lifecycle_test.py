@@ -237,6 +237,80 @@ class ArtifactTests(unittest.TestCase):
             self.assertEqual(life.fingerprint(target), before)
             self.assertEqual(json.loads((target.parent / 'artifact.json').read_text())['sha256'], before)
 
+    def test_release_worker_omits_managed_swiftpm_path_but_debug_retains_it(self):
+        cases = [('adhoc', 'release', False), ('developer-id', None, False), ('adhoc', 'debug', True)]
+        source = self.bundle('assembly-input')
+        for index, (mode, configuration, expects_cache) in enumerate(cases):
+            with self.subTest(mode=mode, configuration=configuration):
+                root = self.root / str(index)
+                requested = {'HIREVA_SIGNING_MODE': mode}
+                if configuration is not None:
+                    requested['HIREVA_BUILD_CONFIGURATION'] = configuration
+                def assemble(command, env, fd, log):
+                    self.assertEqual('HIREVA_SWIFTPM_BUILD_PATH' in env, expects_cache)
+                    if expects_cache:
+                        self.assertEqual(env['HIREVA_SWIFTPM_BUILD_PATH'], str(root / 'swiftpm'))
+                    candidate = Path(env['HIREVA_BUNDLE_OUTPUT_DIR']) / 'Hireva.app'
+                    candidate.parent.mkdir()
+                    shutil.copytree(source, candidate)
+                with patch.dict(os.environ, requested, clear=True), \
+                     patch.object(life, 'source_fingerprint', return_value='synthetic-source'), \
+                     patch.object(life, 'in_use', return_value=False), \
+                     patch.object(life.subprocess, 'check_output', return_value='synthetic-head'), \
+                     patch.object(life, 'run', side_effect=assemble) as run:
+                    with life.locked(root) as fd:
+                        life.recover(root)
+                        life.build(root, fd)
+                    run.assert_called_once()
+                    self.assertTrue((life.app_path(root) / 'Contents/MacOS/Hireva').is_file())
+
+    def test_dmg_publication_keeps_manifest_and_refuses_existing_directory(self):
+        archive_name = 'Hireva-0.1.0-1-arm64.dmg'
+        manifest_name = 'Hireva-0.1.0-1-arm64.manifest.json'
+        archive_bytes = b'synthetic archive; not a disk image'
+        manifest_bytes = b'{"synthetic":true}\n'
+        real_run = life.run
+        def package_worker(command, env, fd):
+            if Path(command[1]).name == 'package_dmg.sh':
+                self.assertEqual(command[2], str(life.app_path(self.root)))
+                result = Path(command[3])
+                self.assertEqual(result.parent, Path(env['HIREVA_PACKAGE_WORK_DIR']))
+                result.mkdir()
+                (result / archive_name).write_bytes(archive_bytes)
+                (result / manifest_name).write_bytes(manifest_bytes)
+            else:
+                self.assertEqual(command[:2], ['/usr/bin/ruby', str(REPO / 'script/release/exclusive_rename.rb')])
+                real_run(command, env, fd)
+        with life.locked(self.root) as fd, \
+             patch.object(life, 'build'), \
+             patch.object(life, 'run', side_effect=package_worker):
+            life.recover(self.root)
+            life.package(self.root, fd, 'package-dmg', [])
+            published = self.root / 'release' / Path(archive_name).stem
+            self.assertEqual({p.name for p in published.iterdir()}, {archive_name, manifest_name})
+            self.assertEqual((published / archive_name).read_bytes(), archive_bytes)
+            self.assertEqual((published / manifest_name).read_bytes(), manifest_bytes)
+            with self.assertRaises(subprocess.CalledProcessError):
+                life.package(self.root, fd, 'package-dmg', [])
+            self.assertEqual((published / archive_name).read_bytes(), archive_bytes)
+            self.assertEqual((published / manifest_name).read_bytes(), manifest_bytes)
+            self.assertEqual(list((self.root / 'tasks').iterdir()), [])
+
+    def test_dmg_missing_provenance_fails_before_publication(self):
+        def package_worker(command, env, fd):
+            result = Path(command[3])
+            result.mkdir()
+            (result / 'Hireva-0.1.0-1-arm64.dmg').write_bytes(b'synthetic')
+        with life.locked(self.root) as fd, \
+             patch.object(life, 'build'), \
+             patch.object(life, 'run', side_effect=package_worker) as run:
+            life.recover(self.root)
+            with self.assertRaisesRegex(ValueError, 'archive and its provenance manifest'):
+                life.package(self.root, fd, 'package-dmg', [])
+            run.assert_called_once()
+            self.assertFalse((self.root / 'release').exists())
+            self.assertEqual(list((self.root / 'tasks').iterdir()), [])
+
     def test_committed_publish_recovers_a_partially_deleted_previous_bundle(self):
         with life.locked(self.root):
             life.recover(self.root)

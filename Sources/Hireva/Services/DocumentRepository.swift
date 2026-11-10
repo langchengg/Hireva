@@ -184,6 +184,10 @@ final class DocumentRepository: Sendable {
     func deleteDocument(id: String) throws {
         try databaseQueue.write { db in
             try Self.eraseEvidenceCopies(documentID: id, db: db)
+            try db.execute(
+                sql: "DELETE FROM suggestion_card_retrieved_chunks WHERE document_id = ?",
+                arguments: [id]
+            )
             try db.execute(sql: "DELETE FROM documents WHERE id = ?", arguments: [id])
         }
     }
@@ -282,6 +286,7 @@ final class DocumentRepository: Sendable {
             try db.execute(sql: "DELETE FROM candidate_profiles")
             try db.execute(sql: "DELETE FROM opportunity_contexts")
             try db.execute(sql: "DELETE FROM preparation_records")
+            try db.execute(sql: "DELETE FROM suggestion_card_retrieved_chunks")
             try db.execute(sql: "DELETE FROM documents")
         }
     }

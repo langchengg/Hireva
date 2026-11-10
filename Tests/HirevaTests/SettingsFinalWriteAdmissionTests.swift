@@ -137,7 +137,7 @@ private final class SettingsFinalFixture {
         target.name = "Synthetic final-boundary provider"
         target.model = "synthetic-original-model"
         target.baseURL = "https://synthetic-final-boundary.test/v1"
-        target.apiKeyAccount = "synthetic.settings-final.provider.\(target.id.uuidString)"
+        target = try target.validatedForLiveUse()
         provider = target
         target.name = "Synthetic revised final-boundary provider"
         target.model = "synthetic-revised-model"

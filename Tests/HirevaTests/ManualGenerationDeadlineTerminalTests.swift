@@ -71,7 +71,7 @@ struct ManualGenerationDeadlineTerminalTests {
             await provider?.value
             try #require(state.generationUIState.isTerminal)
             try #require(state.terminalGenerationIDs.contains(identity.generationID))
-            try #require(state.manualCaptureState == .suggestionError("Provider returned an invalid response: Synthetic manual retrieval failure"))
+            try #require(state.manualCaptureState == .suggestionError(LLMProviderError.invalidResponse("Synthetic manual retrieval failure").localizedDescription))
             #expect(fallback?.isCancelled == true)
             #expect(full?.isCancelled == true)
             let delayed = role == .fallback ? fallback : full

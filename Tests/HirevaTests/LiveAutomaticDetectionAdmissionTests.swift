@@ -209,7 +209,7 @@ struct LiveAutomaticDetectionAdmissionTests {
                 let countAtRelease = app.detectedQuestionsInSessionCount
                 let queueAtRelease = app.pendingAcceptedQuestions.count
                 let generationAtRelease = app.currentGenerationID
-                let diagnosticsAtRelease = app.diagnosticsState.developer.lastDetectedQuestionJSON
+                let diagnosticsAtRelease = DetectionAdmissionDiagnosticSnapshot(app.diagnosticsState.developer)
                 let resultAtRelease = app.lastQuestionDetectionResult
                 gate.release(index)
                 for task in roots { await task.value }
@@ -226,7 +226,7 @@ struct LiveAutomaticDetectionAdmissionTests {
                     #expect(app.detectedQuestionsInSessionCount == countAtRelease)
                     #expect(app.pendingAcceptedQuestions.count == queueAtRelease)
                     #expect(app.currentGenerationID == generationAtRelease)
-                    #expect(app.diagnosticsState.developer.lastDetectedQuestionJSON == diagnosticsAtRelease)
+                    #expect(DetectionAdmissionDiagnosticSnapshot(app.diagnosticsState.developer) == diagnosticsAtRelease)
                     #expect(app.lastQuestionDetectionResult == resultAtRelease)
                     #expect(saved.isEmpty)
                     // SQL alone is insufficient: the existing mode action
@@ -346,7 +346,7 @@ struct LiveAutomaticDetectionAdmissionTests {
                 let countAtRelease = app.detectedQuestionsInSessionCount
                 let queueAtRelease = app.pendingAcceptedQuestions.count
                 let generationAtRelease = app.currentGenerationID
-                let diagnosticsAtRelease = app.diagnosticsState.developer.lastDetectedQuestionJSON
+                let diagnosticsAtRelease = DetectionAdmissionDiagnosticSnapshot(app.diagnosticsState.developer)
                 let resultAtRelease = app.lastQuestionDetectionResult
                 gate.release(index)
                 for task in roots { await task.value }
@@ -371,7 +371,7 @@ struct LiveAutomaticDetectionAdmissionTests {
                     #expect(app.detectedQuestionsInSessionCount == countAtRelease)
                     #expect(app.pendingAcceptedQuestions.count == queueAtRelease)
                     #expect(app.currentGenerationID == generationAtRelease)
-                    #expect(app.diagnosticsState.developer.lastDetectedQuestionJSON == diagnosticsAtRelease)
+                    #expect(DetectionAdmissionDiagnosticSnapshot(app.diagnosticsState.developer) == diagnosticsAtRelease)
                     #expect(app.lastQuestionDetectionResult == resultAtRelease)
                     #expect(saved.isEmpty,
                         "Restoring final inputs cannot reauthorize a detector invalidated by a semantic transition.")
@@ -440,7 +440,7 @@ struct LiveAutomaticDetectionAdmissionTests {
                 let currentAtReplacement = app.lastDetectedQuestion
                 let possibleAtReplacement = app.possibleQuestion
                 let generationAtReplacement = app.currentGenerationID
-                let jsonAtReplacement = app.diagnosticsState.developer.lastDetectedQuestionJSON
+                let diagnosticsAtReplacement = DetectionAdmissionDiagnosticSnapshot(app.diagnosticsState.developer)
                 let resultAtReplacement = app.lastQuestionDetectionResult
                 // The provider intentionally ignores cancellation until this exact
                 // test releases it; no sleep, cloud API, or audio device is used.
@@ -472,7 +472,7 @@ struct LiveAutomaticDetectionAdmissionTests {
                     #expect(app.detectedQuestionsInSessionCount == detectedAtReplacement)
                     #expect(app.pendingAcceptedQuestions.count == pendingAtReplacement)
                     #expect(app.currentGenerationID == generationAtReplacement)
-                    #expect(app.diagnosticsState.developer.lastDetectedQuestionJSON == jsonAtReplacement)
+                    #expect(DetectionAdmissionDiagnosticSnapshot(app.diagnosticsState.developer) == diagnosticsAtReplacement)
                     #expect(app.lastQuestionDetectionResult == resultAtReplacement)
                     #expect(saved.isEmpty,
                         "A late detection must not acquire a new persistence ticket or create an obsolete question.")
@@ -848,7 +848,7 @@ struct LiveAutomaticDetectionAdmissionTests {
                 let queueAtStop = app.pendingAcceptedQuestions.count
                 let requestAtStop = app.generationCoordinator.activeRequest?.id
                 let generationAtStop = app.currentGenerationID
-                let diagnosticsAtStop = app.diagnosticsState.developer.lastDetectedQuestionJSON
+                let diagnosticsAtStop = DetectionAdmissionDiagnosticSnapshot(app.diagnosticsState.developer)
                 let resultAtStop = app.lastQuestionDetectionResult
                 let captureAtStop = app.currentCaptureRuntimeState
                 var joinedOriginal = false
@@ -880,7 +880,7 @@ struct LiveAutomaticDetectionAdmissionTests {
                 #expect(app.pendingAcceptedQuestions.count == queueAtStop)
                 #expect(app.generationCoordinator.activeRequest?.id == requestAtStop)
                 #expect(app.currentGenerationID == generationAtStop)
-                #expect(app.diagnosticsState.developer.lastDetectedQuestionJSON == diagnosticsAtStop)
+                #expect(DetectionAdmissionDiagnosticSnapshot(app.diagnosticsState.developer) == diagnosticsAtStop)
                 #expect(app.lastQuestionDetectionResult == resultAtStop)
                 #expect(app.currentCaptureRuntimeState == captureAtStop)
                 #expect(await answerProvider.requests().isEmpty)
@@ -954,9 +954,10 @@ private final class DetectionAdmissionFixture {
         do {
             let settings = SettingsRepository(database: database)
             try settings.ensureDefaultProviderConfigurations()
-            var configuration = LLMProviderConfiguration.deepSeekDefault(model: "synthetic-submitted-detection-model")
-            configuration.baseURL = "test://controlled-local-only"
-            configuration.apiKeyAccount = nil
+            // The injected client remains native/network-free; stored identity
+            // still follows the production endpoint and credential contract.
+            let configuration = try LLMProviderConfiguration.deepSeekDefault(
+                model: "synthetic-submitted-detection-model").validatedForLiveUse()
             try settings.saveProviderConfiguration(configuration)
             try settings.setActiveRealtimeProvider(id: configuration.id)
             let client = DetectionAdmissionClient(output: output, beforeHold: beforeHold)
@@ -1111,5 +1112,21 @@ private final class DetectionShutdownRequest {
             returned.continuation.yield(released)
             return released
         }
+    }
+}
+
+/// Only the metadata written by an admitted detector result is captured.
+/// Raw transcript/question/provider JSON are intentionally absent.
+private struct DetectionAdmissionDiagnosticSnapshot: Equatable {
+    let lastAPILatencyMS: Int?
+    let apiCallCount: Int
+    let lastProviderName: String?
+    let lastProviderModel: String?
+
+    init(_ diagnostics: DeveloperDiagnostics) {
+        lastAPILatencyMS = diagnostics.lastAPILatencyMS
+        apiCallCount = diagnostics.apiCallCount
+        lastProviderName = diagnostics.lastProviderName
+        lastProviderModel = diagnostics.lastProviderModel
     }
 }

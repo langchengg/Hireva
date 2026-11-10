@@ -10,6 +10,7 @@ APP_BINARY="$APP_BUNDLE/Contents/MacOS/Hireva"
 INFO_PLIST="$APP_BUNDLE/Contents/Info.plist"
 DB_PATH="$HOME/Library/Application Support/Hireva/hireva.sqlite"
 TOTAL_STARTED_AT="$(date +%s)"
+RECONCILIATION_OUTPUT_DIRECTORY="${HIREVA_RECONCILIATION_OUTPUT_DIRECTORY:-/tmp/hireva-runtime-stability-reconciliation-$(date -u +%Y%m%dT%H%M%SZ)-$$}"
 
 STEP_NAMES=()
 STEP_RESULTS=()
@@ -39,6 +40,7 @@ print_summary() {
     fi
     echo "Total elapsed: ${total_elapsed}s"
     echo "Expected DB: $DB_PATH"
+    echo "Reconciliation evidence: $RECONCILIATION_OUTPUT_DIRECTORY"
 }
 
 print_failure_diagnostics() {
@@ -105,6 +107,10 @@ run_build_and_run_verification() {
     print_bundle_timestamps
 }
 
+run_reconciled_swift_tests() {
+    ./scripts/reconcile_tests.sh "$RECONCILIATION_OUTPUT_DIRECTORY"
+}
+
 print_bundle_timestamps() {
     local build_timestamp_utc
 
@@ -128,9 +134,15 @@ cd "$ROOT_DIR" || {
 }
 
 run_step "Swift build" swift build --build-path "$HIREVA_SWIFTPM_BUILD_PATH"
-run_step "Swift test" swift test --build-path "$HIREVA_SWIFTPM_BUILD_PATH"
+if [[ "${HIREVA_REAL_OLLAMA_SMOKE:-0}" == "1" &&
+      "${RUN_LOCAL_QWEN_EXTRACTION_TEST:-0}" == "1" &&
+      "${HIREVA_REAL_PARAKEET_STREAM_TEST:-0}" == "1" ]]; then
+    run_step "Reconciled Swift test" run_reconciled_swift_tests
+else
+    run_step "Swift test" swift test --build-path "$HIREVA_SWIFTPM_BUILD_PATH"
+fi
 run_step "runtime_smoke" ./scripts/runtime_smoke.sh --suite all
-run_step "build_and_run verify" run_build_and_run_verification
+run_step "build_and_run build-only" run_build_and_run_verification
 
 print_summary
 if [[ "$OVERALL_STATUS" -eq 0 ]]; then

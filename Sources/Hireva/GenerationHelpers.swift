@@ -63,8 +63,21 @@ public protocol DelayProvider: Sendable {
 }
 
 public final class RealDelayProvider: DelayProvider {
-    public init() {}
+#if DEBUG
+    private let sleepForTesting: (@Sendable (UInt64) async throws -> Void)?
+    init(sleepForTesting: @escaping @Sendable (UInt64) async throws -> Void) {
+        self.sleepForTesting = sleepForTesting
+    }
+#endif
+    public init() {
+#if DEBUG
+        sleepForTesting = nil
+#endif
+    }
     public func sleep(nanoseconds: UInt64) async throws {
+#if DEBUG
+        if let sleepForTesting { return try await sleepForTesting(nanoseconds) }
+#endif
         try await Task.sleep(nanoseconds: nanoseconds)
     }
 }

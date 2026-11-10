@@ -407,6 +407,10 @@ def build(root, fd):
         env = environment(root, fd)
         env.update(HIREVA_ARTIFACT_WORKER='1', HIREVA_BUNDLE_OUTPUT_DIR=str(stage),
                    HIREVA_EXPECTED_BUNDLE_PATH=str(target))
+        configuration = env.get('HIREVA_BUILD_CONFIGURATION',
+                                'release' if env.get('HIREVA_SIGNING_MODE') == 'developer-id' else 'debug')
+        if configuration == 'release':
+            env.pop('HIREVA_SWIFTPM_BUILD_PATH', None)
         logs = root / 'logs'
         logs.mkdir(exist_ok=True)
         log = logs / (task.name + '.log')
@@ -420,7 +424,7 @@ def build(root, fd):
             'source_status': subprocess.check_output(['git', '-C', str(REPO), 'status', '--porcelain=v1', '-uall'], text=True),
             'path': str(target), 'log': str(log), 'created_at': time.time(),
             'signing_mode': env.get('HIREVA_SIGNING_MODE', 'adhoc'), 'source_sha256': source_hash,
-            'build_configuration': env.get('HIREVA_BUILD_CONFIGURATION', 'debug'),
+            'build_configuration': configuration,
             'architecture': env.get('HIREVA_BUILD_ARCHS', 'arm64'),
             'prebuilt_input': env.get('HIREVA_PREBUILT_BINARY')}
         if in_use(target):
@@ -473,8 +477,22 @@ def package(root, fd, kind, arguments):
         env = environment(root, fd)
         env['HIREVA_PACKAGE_WORK_DIR'] = str(task)
         script = 'package_local_release.sh' if kind == 'package-local' else 'package_dmg.sh'
+        if kind == 'package-dmg':
+            if arguments:
+                raise ValueError('explicit DMG inputs must use scripts/package_dmg.sh APP OUTPUT')
+            result = task / 'dmg-result'
+            run(['/bin/bash', str(REPO / 'scripts' / script), str(app_path(root)), str(result)], env, fd)
+            archives = list(result.glob('*.dmg'))
+            if len(archives) != 1 or not archives[0].with_suffix('.manifest.json').is_file():
+                raise ValueError('DMG worker must produce one archive and its provenance manifest')
+            release = safe_path(root / 'release')
+            release.mkdir(exist_ok=True)
+            target = release / archives[0].stem
+            run(['/usr/bin/ruby', str(REPO / 'script/release/exclusive_rename.rb'), str(result), str(target)], env, fd)
+            print(f'[package] retained archive and provenance: {target}')
+            return
         run(['/bin/bash', str(REPO / 'scripts' / script)] + arguments, env, fd)
-        archives = list(task.glob('*.zip' if kind == 'package-local' else '*.dmg'))
+        archives = list(task.glob('*.zip'))
         if len(archives) != 1:
             raise ValueError('package did not produce exactly one archive')
         archive = archives[0]

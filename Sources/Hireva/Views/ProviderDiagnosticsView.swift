@@ -113,7 +113,7 @@ struct ProviderDiagnosticsView: View {
                 if title == "Active Realtime Provider" {
                     LLMProviderQuickSwitcherView(appState: appState, isCompact: false)
                 } else if let provider {
-                    StatusPill(title: provider.kind.isLocal ? "Local" : "Cloud", systemImage: provider.kind.isLocal ? "desktopcomputer" : "cloud", tint: provider.kind.isLocal ? .green : .blue)
+                    StatusPill(title: provider.endpointIsLocal ? "Local" : "Cloud", systemImage: provider.endpointIsLocal ? "desktopcomputer" : "cloud", tint: provider.endpointIsLocal ? .green : .blue)
                 }
             }
             if let provider {
@@ -295,7 +295,10 @@ struct ProviderDiagnosticsView: View {
         do {
             self.latencyAverages = try appState.suggestionRepository.fetchLatencyAverages(last: 10, provider: provParam, mode: modeParam)
         } catch {
-            print("Failed to fetch filtered averages: code=\((error as NSError).code)")
+            PrivacySafeLogger.dataFailure(
+                operation: .filteredLatencyAverages,
+                code: (error as NSError).code
+            )
             self.latencyAverages = .empty
         }
     }

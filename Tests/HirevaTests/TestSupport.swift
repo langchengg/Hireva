@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 import os
@@ -449,4 +450,21 @@ struct HermeticQuestionRoutingProvider: LocalLLMProvider {
             continuation.finish()
         }
     }
+}
+
+// Only for project-authored temporary fixtures; rewrites their reviewed bytes and pins that exact digest.
+func reviewedSyntheticVerificationEnvironment(_ input: [String: String]) throws -> [String: String] {
+    var environment = input
+    let path = try #require(input["HIREVA_VERIFICATION_SCENARIO_PATH"])
+    let url = URL(fileURLWithPath: path)
+    var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+    object["provenance"] = ["schemaVersion": 1, "origin": "project_authored_synthetic_fixture",
+        "containsRealPersonalData": false, "reviewedForRelease": true]
+    let data = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+    try data.write(to: url, options: .atomic)
+    environment["HIREVA_VERIFICATION_SCENARIO_SHA256"] = SHA256.hash(data: data)
+        .map { String(format: "%02x", $0) }.joined()
+    environment["HIREVA_VERIFICATION_RUN_NONCE"] = input["HIREVA_VERIFICATION_RUN_NONCE"] ??
+        UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+    return environment
 }

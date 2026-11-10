@@ -133,7 +133,7 @@ final class RuntimeTranscriptTraceStore: Sendable {
                 try self.append(data: data, to: url)
             } catch {
                 failed = true
-                print("[RuntimeTranscriptTraceStore] Write failed: code=\((error as NSError).code)")
+                PrivacySafeLogger.traceFailure(operation: .write, code: (error as NSError).code)
             }
             admission.finish(byteCount: bytes, failed: failed)
         }
@@ -207,7 +207,8 @@ final class RuntimeTranscriptTraceStore: Sendable {
                 do {
                     try clearTraceFilesImmediately(at: url)
                 } catch {
-                    print("[RuntimeTranscriptTraceStore] Cleanup failed: code=\((error as NSError).code)")
+                    let nsError = error as NSError
+                    PrivacySafeLogger.traceFailure(operation: .cleanup, code: nsError.code)
                 }
             }
             preparedModes.withLock { $0[url.path] = mode }

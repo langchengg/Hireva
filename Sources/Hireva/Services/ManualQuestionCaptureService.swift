@@ -432,4 +432,16 @@ final class ManualPCMReceiver: SystemAudioBufferDelegate, AudioEngineBufferDeleg
     func audioEngineManager(_ manager: AudioEngineManager, didReceive buffer: AVAudioPCMBuffer, at time: AVAudioTime) {
         storage.receive(buffer, systemAudio: false, epoch: epoch)
     }
+
+    public func audioEngineManager(
+        _ manager: AudioEngineManager,
+        didFailWith error: Error
+    ) {
+        PrivacySafeLogger.audioFailure(
+            operation: .manualQuestionCapture,
+            code: (error as NSError).code
+        )
+        storage.fail("Microphone capture failed (code \((error as NSError).code)).", epoch: epoch)
+    }
+
 }

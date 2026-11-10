@@ -11,7 +11,8 @@ import AppKit
 extension AppState {
     // MARK: - Settings Persistence
 
-    func saveSettings(_ newSettings: AppSettings) { settingsState.saveSettings(newSettings) }
+    @discardableResult
+    func saveSettings(_ newSettings: AppSettings) -> Bool { settingsState.saveSettings(newSettings) }
 
     // MARK: - API Key Storage
 
@@ -28,7 +29,7 @@ extension AppState {
     /// without an explicit migration.
     func saveAPIKey(_ apiKey: String, for provider: LLMProviderConfiguration) { settingsState.saveAPIKey(apiKey, for: provider) }
 
-    func saveEmbeddingAPIKey(_ apiKey: String, account: String) { settingsState.saveEmbeddingAPIKey(apiKey, account: account) }
+    func saveEmbeddingAPIKey(_ apiKey: String, account: String? = nil) { settingsState.saveEmbeddingAPIKey(apiKey, account: account) }
 
     func embeddingKeyStatus(account: String) -> String { settingsState.embeddingKeyStatus(account: account) }
 

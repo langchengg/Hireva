@@ -81,7 +81,7 @@ struct SystemAudioAdmittedCallbackDrainTests {
             #expect(!failureRelease.returnedBeforeReleasingAppend,
                 "Rejected native stop still owns the admitted PCM borrow until its callback returns")
             #expect(rejected, "Native rejection must remain an error after draining PCM")
-            #expect(service.lastError?.contains("controlled rejected native stop") == true)
+            #expect(service.lastError == "System audio stream could not stop: restart the app before capturing again.")
             var restartRejected = false
             do { try await service.startSystemAudioCapture() }
             catch { restartRejected = true }

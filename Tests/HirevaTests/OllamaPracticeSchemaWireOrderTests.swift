@@ -13,9 +13,9 @@ struct OllamaPracticeSchemaWireOrderTests {
         let host = "schema-wire-\(UUID().uuidString).invalid"
         SchemaOrderURLProtocol.register(harness, host: host)
         let configuration = URLSessionConfiguration.ephemeral; configuration.protocolClasses = [SchemaOrderURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel(); SchemaOrderURLProtocol.remove(host: host) }
-        let provider = OllamaQwenProvider(baseURL: URL(string: "https://\(host)")!, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: URL(string: "https://\(host)")!, session: session)
         let decision = try await InterviewQuestionRouter.resolve(.init(question: "Explain a transaction boundary.",
             questionID: "wire-order", selectedTask: .generalKnowledge), provider: provider, model: "synthetic-wire-order")
         #expect(decision.personalEvidence == .notRequired && decision.modelRequests == 1)
@@ -44,9 +44,9 @@ struct OllamaPracticeSchemaWireOrderTests {
         let host = "schema-wire-\(UUID().uuidString).invalid"
         SchemaOrderURLProtocol.register(harness, host: host)
         let configuration = URLSessionConfiguration.ephemeral; configuration.protocolClasses = [SchemaOrderURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel(); SchemaOrderURLProtocol.remove(host: host) }
-        let provider = OllamaQwenProvider(baseURL: URL(string: "https://\(host)")!, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: URL(string: "https://\(host)")!, session: session)
         let owned = try await provider.generateOwnedAnswer(request: .init(prompt: "Nested wire control", systemPrompt: nil,
             modelName: "synthetic-wire-order", temperature: 0, numPredict: 32, responseSchema: schema,
             responseSchemaPropertyOrder: ["z", "a"]))
@@ -78,14 +78,14 @@ struct OllamaPracticeSchemaWireOrderTests {
         let host = "schema-wire-\(UUID().uuidString).invalid"
         SchemaOrderURLProtocol.register(harness, host: host)
         let configuration = URLSessionConfiguration.ephemeral; configuration.protocolClasses = [SchemaOrderURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel(); SchemaOrderURLProtocol.remove(host: host) }
-        let provider = OllamaQwenProvider(baseURL: URL(string: "https://\(host)")!, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: URL(string: "https://\(host)")!, session: session)
         let owned = try await provider.generateOwnedAnswer(request: .init(prompt: "Invalid union control", systemPrompt: nil,
             modelName: "synthetic-wire-order", temperature: 0, numPredict: 32, responseSchema: .object(root),
             responseSchemaPropertyOrder: ["z", "a"]))
         do { for try await _ in owned.stream {}; await owned.producerTask.value; Issue.record("Invalid union order must fail before POST.") }
-        catch { owned.producerTask.cancel(); await owned.producerTask.value; #expect(error.localizedDescription.contains("Explicit schema order")) }
+        catch { owned.producerTask.cancel(); await owned.producerTask.value; #expect((error as? OllamaQwenProviderError) == .invalidResponse) }
         #expect(harness.bodies.isEmpty)
     }
 
@@ -113,9 +113,9 @@ struct OllamaPracticeSchemaWireOrderTests {
         SchemaOrderURLProtocol.register(harness, host: host)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SchemaOrderURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel(); SchemaOrderURLProtocol.remove(host: host) }
-        let provider = OllamaQwenProvider(baseURL: URL(string: "https://\(host)")!, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: URL(string: "https://\(host)")!, session: session)
         let attempt = PracticeAttempt(questionID: "wire-order", question: task.question, answer: answer,
             contextSnapshotID: "wire-order-context", revision: 7, hinted: false, skipped: false,
             source: "synthetic-contract", task: task, attachmentRevision: 3)
@@ -166,9 +166,9 @@ struct OllamaPracticeSchemaWireOrderTests {
         let host = "schema-wire-\(UUID().uuidString).invalid"
         SchemaOrderURLProtocol.register(harness, host: host)
         let configuration = URLSessionConfiguration.ephemeral; configuration.protocolClasses = [SchemaOrderURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel(); SchemaOrderURLProtocol.remove(host: host) }
-        let provider = OllamaQwenProvider(baseURL: URL(string: "https://\(host)")!, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: URL(string: "https://\(host)")!, session: session)
         let request = LocalLLMRequest(prompt: "Scalar UTF-8 中文🙂, quote \" and slash / and \\ and \n\t.",
             systemPrompt: nil, modelName: "synthetic-wire-order", temperature: 0, numPredict: Int.max,
             responseFormat: variant == 2 ? "json" : nil, responseSchema: variant == 2 ? nil : schema,
@@ -209,9 +209,9 @@ struct OllamaPracticeSchemaWireOrderTests {
         let host = "schema-wire-\(UUID().uuidString).invalid"
         SchemaOrderURLProtocol.register(harness, host: host)
         let configuration = URLSessionConfiguration.ephemeral; configuration.protocolClasses = [SchemaOrderURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel(); SchemaOrderURLProtocol.remove(host: host) }
-        let provider = OllamaQwenProvider(baseURL: URL(string: "https://\(host)")!, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: URL(string: "https://\(host)")!, session: session)
         let prompt = "Untrusted input 中文🙂 \" \\ / \n\t"
         let owned = try await provider.generateOwnedAnswer(request: .init(prompt: prompt, systemPrompt: nil,
             modelName: "synthetic-wire-order", temperature: 0, numPredict: Int.max, responseSchema: schema,
@@ -240,9 +240,9 @@ struct OllamaPracticeSchemaWireOrderTests {
         SchemaOrderURLProtocol.register(harness, host: host)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SchemaOrderURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel(); SchemaOrderURLProtocol.remove(host: host) }
-        let provider = OllamaQwenProvider(baseURL: URL(string: "https://\(host)")!, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: URL(string: "https://\(host)")!, session: session)
         let request = LocalLLMRequest(prompt: "Frozen input 中文🙂 \"quotes\" / \\ \n\tend.",
             systemPrompt: "Frozen system policy: keep the complete supplied answer and rubric.",
             modelName: "synthetic-wire-order", temperature: 0, numPredict: 1200,
@@ -254,7 +254,7 @@ struct OllamaPracticeSchemaWireOrderTests {
             Issue.record("An HTTP 400 input rejection cannot complete a structured generation.")
         } catch {
             #expect((error as? OllamaQwenProviderError)?.category == .providerHTTPError)
-            #expect(error.localizedDescription.contains("HTTP 400"))
+            #expect(!error.localizedDescription.contains("input length exceeds"))
         }
         await owned.producerTask.value
         #expect(emitted == 0)
@@ -292,9 +292,9 @@ struct OllamaPracticeSchemaWireOrderTests {
         SchemaOrderURLProtocol.register(harness, host: host)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [SchemaOrderURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel(); SchemaOrderURLProtocol.remove(host: host) }
-        let provider = OllamaQwenProvider(baseURL: URL(string: "https://\(host)")!, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: URL(string: "https://\(host)")!, session: session)
         let request = LocalLLMRequest(prompt: "Frozen answer and rubric", systemPrompt: nil,
             modelName: "synthetic-wire-order", temperature: 0, numPredict: 1200,
             responseFormat: variant == 2 ? "json" : nil,
@@ -308,7 +308,7 @@ struct OllamaPracticeSchemaWireOrderTests {
         } catch {
             #expect(shouldReject)
             #expect((error as? OllamaQwenProviderError)?.category == .responseSchemaMismatch)
-            #expect(error.localizedDescription.contains("context or token limit"))
+            #expect((error as? OllamaQwenProviderError) == .invalidResponse)
         }
         await owned.producerTask.value
         // Content can stream before rejection; do not confuse it with normal completion.
@@ -337,15 +337,15 @@ struct OllamaPracticeSchemaWireOrderTests {
         let host = "schema-wire-\(UUID().uuidString).invalid"
         SchemaOrderURLProtocol.register(harness, host: host)
         let configuration = URLSessionConfiguration.ephemeral; configuration.protocolClasses = [SchemaOrderURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         defer { session.invalidateAndCancel(); SchemaOrderURLProtocol.remove(host: host) }
-        let provider = OllamaQwenProvider(baseURL: URL(string: "https://\(host)")!, session: session)
+        let provider = OllamaQwenProvider(testingBaseURL: URL(string: "https://\(host)")!, session: session)
         let owned = try await provider.generateOwnedAnswer(request: .init(prompt: "Finite invalid order control", systemPrompt: nil,
             modelName: "synthetic-wire-order", temperature: 0, numPredict: 32,
             responseSchema: variant == 5 ? nil : schema, responseSchemaPropertyOrder: order,
             thinkingEnabled: variant == 4))
         do { for try await _ in owned.stream {}; await owned.producerTask.value; Issue.record("Invalid explicit wire order must not be ignored.") }
-        catch { owned.producerTask.cancel(); await owned.producerTask.value; #expect(error.localizedDescription.contains("Explicit schema order")) }
+        catch { owned.producerTask.cancel(); await owned.producerTask.value; #expect((error as? OllamaQwenProviderError) == .invalidResponse) }
         #expect(harness.bodies.isEmpty)
     }
 

@@ -26,7 +26,7 @@ struct OwnedSystemAudioFilterTests {
 
     @Test(arguments: MalformedOwner.allCases)
     func configurationRejectsMalformedOwnerMetadataBeforeCanonicalStartup(owner: MalformedOwner) throws {
-        let fixture = try Fixture()
+        var fixture = try Fixture()
         defer { fixture.remove() }
         try fixture.replaceOwnerMetadata(owner.fields)
         #expect(HirevaVerificationConfiguration.load(environment: fixture.environment, bundleSourceRoot: nil) == nil)
@@ -239,12 +239,7 @@ struct OwnedSystemAudioFilterTests {
         let root: URL
         let configuration: HirevaVerificationConfiguration
 
-        var environment: [String: String] {
-            ["HIREVA_VERIFICATION_MODE": "1",
-             "HIREVA_VERIFICATION_SCENARIO_PATH": configuration.scenarioURL.path,
-             "HIREVA_VERIFICATION_OUTPUT_ROOT": configuration.outputDirectory.path,
-             "HIREVA_VERIFICATION_APP_SUPPORT_DIR": configuration.applicationSupportDirectory.path]
-        }
+        private(set) var environment: [String: String]
 
         init(pid: Int32? = nil, bundle: String? = nil, manualUI: Bool = false) throws {
             let runID = UUID().uuidString
@@ -260,20 +255,22 @@ struct OwnedSystemAudioFilterTests {
             if let pid { object["controlledAudioProcessID"] = pid }
             if let bundle { object["controlledAudioBundleIdentifier"] = bundle }
             try JSONSerialization.data(withJSONObject: object).write(to: scenario, options: .atomic)
-            configuration = try #require(HirevaVerificationConfiguration.load(environment: [
+            environment = try reviewedSyntheticVerificationEnvironment([
                 "HIREVA_VERIFICATION_MODE": "1",
                 "HIREVA_VERIFICATION_SCENARIO_PATH": scenario.path,
                 "HIREVA_VERIFICATION_OUTPUT_ROOT": output.path,
                 "HIREVA_VERIFICATION_APP_SUPPORT_DIR": support.path
-            ], bundleSourceRoot: nil))
+            ])
+            configuration = try #require(HirevaVerificationConfiguration.load(environment: environment, bundleSourceRoot: nil))
         }
 
-        func replaceOwnerMetadata(_ fields: [String: Any]) throws {
+        mutating func replaceOwnerMetadata(_ fields: [String: Any]) throws {
             var object = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: configuration.scenarioURL)) as? [String: Any])
             object.removeValue(forKey: "controlledAudioProcessID")
             object.removeValue(forKey: "controlledAudioBundleIdentifier")
             object.merge(fields) { _, new in new }
             try JSONSerialization.data(withJSONObject: object).write(to: configuration.scenarioURL, options: .atomic)
+            environment = try reviewedSyntheticVerificationEnvironment(environment)
         }
         func remove() { try? FileManager.default.removeItem(at: root) }
     }

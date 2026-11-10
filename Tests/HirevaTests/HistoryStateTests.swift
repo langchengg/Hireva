@@ -7,7 +7,7 @@ import Testing
 @MainActor
 struct HistoryStateTests {
     @Test
-    func loadsOriginalRecordsAndFrozenSourcesFromRealRepositories() throws {
+    func loadsOriginalRecordsAndFrozenAttributionMetadataFromRealRepositories() throws {
         let database = try AppDatabase(inMemory: true)
         defer { try? database.close() }
         let state = makeState(database)
@@ -29,7 +29,17 @@ struct HistoryStateTests {
         #expect(state.selectedSessionTranscript.map(\.text) == [segment.text])
         #expect(state.selectedSessionSuggestions.map(\.id) == [card.id])
         #expect(state.selectedSessionRecap?.markdown == recap.markdown)
-        #expect(state.historicalSuggestionChunks[card.id]?.map(\.fullContent) == [chunk.fullContent])
+        let historical = try #require(state.historicalSuggestionChunks[card.id]?.first)
+        #expect(state.historicalSuggestionChunks[card.id]?.count == 1)
+        #expect(historical.id == chunk.id)
+        #expect(historical.documentID == chunk.documentID)
+        #expect(historical.rank == chunk.rank)
+        #expect(historical.score == chunk.score)
+        #expect(historical.isIncludedInPrompt == chunk.isIncludedInPrompt)
+        #expect(historical.fullContent.isEmpty)
+        #expect(historical.contentPreview.isEmpty)
+        #expect(historical.keywords.isEmpty)
+        #expect(historical.sectionTitle == nil)
         #expect(try HistoryCorrectionRepository(database: database).revisions(sessionID: session.id).count == 1)
     }
 

@@ -36,7 +36,7 @@ extension AppState {
                 let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
                 do { try handle.write(contentsOf: data); try handle.close() }
                 catch { try? handle.close(); throw error }
-                print("[VerificationPCM] writer-submitted file=\(filename) generation=\(generation) bytes=\(data.count) truncated=\(truncated) dropped=\(diagnostics.droppedChunks)")
+                PrivacySafeLogger.verificationPCMSubmitted(generation: generation, byteCount: data.count, truncated: truncated, droppedChunks: diagnostics.droppedChunks)
             }
         }
     }
@@ -187,6 +187,8 @@ extension AppState {
         addCaptureEvent(name: "startListeningAsync", stateBefore: "idle", stateAfter: "starting", reason: "userRequested")
         recordLifecycleTrace("capture.start.requested", reason: "user_requested")
 
+        let startupPersistenceTicket = persistenceConsent.ticket()
+        var sessionCreatedForStartup: InterviewSession?
         do {
             try await manualTeardown?.value
             guard captureStartupIsCurrent(startupID) else { return }
@@ -216,14 +218,7 @@ extension AppState {
                 let speechRecognitionRequired = permissionRequirements.speechRecognition
                 let systemAudioRequired = permissionRequirements.screenAndSystemAudio
 
-                print("[StartListening] captureMode = \(captureMode.rawValue)")
-                print("[StartListening] selectedASRProvider = \(requestedASRProvider.rawValue)")
-                print("[StartListening] microphoneRequired = \(microphoneRequired)")
-                print("[StartListening] speechRecognitionRequired = \(speechRecognitionRequired)")
-                print("[StartListening] systemAudioRequired = \(systemAudioRequired)")
-
                 let micStatusBefore = permissionService.checkMicrophonePermission()
-                print("[Permission] microphone status before request = \(micStatusBefore.rawValue)")
 
                 if microphoneRequired {
                     var microphone = micStatusBefore
@@ -233,12 +228,9 @@ extension AppState {
                         refreshPermissions(automaticallyProbe: false)
                     } else if microphone == .authorized {
                         // Success immediately, do not prompt/error
-                    } else {
-                        print("[Permission] Microphone request bypassed (already \(microphone.rawValue))")
                     }
 
                     let micStatusAfter = permissionService.checkMicrophonePermission()
-                    print("[Permission] microphone request result = \(micStatusAfter.rawValue)")
 
                     guard micStatusAfter == .authorized else {
                         liveState = .permissionDenied
@@ -249,9 +241,6 @@ extension AppState {
                         showError(message)
                         return
                     }
-
-                } else {
-                    print("[Permission] microphone request result = notRequired")
                 }
 
                 if speechRecognitionRequired {
@@ -399,6 +388,7 @@ extension AppState {
             } else {
                 resetLiveContextForFreshSession()
                 session = try createContextBoundSession(mode: mode)
+                sessionCreatedForStartup = session
             }
             currentSession = session
             if transcriptSegments.isEmpty {
@@ -418,8 +408,6 @@ extension AppState {
                 consumeSegments(from: provider)
                 completeAction(ActionID.startInterview, title: "Listening started", message: "Practice capture is active.")
             } else {
-                print("[DualAudio] mode = \(captureMode.rawValue)")
-                print("[DualAudio] selectedASRProvider = \(requestedASRProvider.rawValue)")
 
                 if captureMode == .systemAudioOnly {
                     // Keep System Audio Only isolated from microphone metering.
@@ -427,7 +415,6 @@ extension AppState {
                     // microphone permission or capture is required.
                     self.lastSystemAudioASRPartialTranscript = ""
                     self.microphoneDiagnostics.stopMicTest()
-                    print("[DualAudio] Cleaned up buffers & diagnostics for System Audio Only mode")
                 }
 
                 if requestedASRProvider == .localParakeet {
@@ -500,7 +487,6 @@ extension AppState {
                         self.appleSpeechService === speechService else { return }
                     self.recordTranscriptRuntimeEvent(event)
                 }
-
                 self.lastSystemAudioASRError = nil
                 self.lastSystemAudioASRPartialTranscript = ""
                 self.lastSystemAudioASRFinalTranscript = ""
@@ -552,9 +538,31 @@ extension AppState {
                 queueCaptureTeardown(after: nil, provider: provider)
                 activeASRProviderRuntime = nil
             }
+            if let speech = appleSpeechService {
+                speech.stop(retryFailedResource: false)
+                queueCaptureTeardown(after: nil, provider: nil, speech: speech)
+                guard captureStartupIsCurrent(startupID) else { return }
+                if appleSpeechService === speech { appleSpeechService = nil }
+                if activeTranscriptionProvider === speech { activeTranscriptionProvider = nil }
+            }
             markActiveASRProvider(nil)
             guard captureStartupIsCurrent(startupID) else { return }
             ownsSystemAudioCaptureRuntime = false
+            if let created = sessionCreatedForStartup {
+                var endedAt: Date?
+                do {
+                    try persistenceConsent.write(ticket: startupPersistenceTicket) {
+                        endedAt = try sessionRepository.endSession(id: created.id, at: Date())
+                    }
+                } catch is CancellationError {
+                    // A revoked persistence ticket cannot be revived by startup cleanup.
+                } catch {
+                    PrivacySafeLogger.dataFailure(operation: .sessionStartupRollback, code: (error as NSError).code)
+                }
+                guard captureStartupIsCurrent(startupID) else { return }
+                if currentSession?.id == created.id, let endedAt { currentSession?.endedAt = endedAt }
+            }
+            guard captureStartupIsCurrent(startupID) else { return }
             let message = userFacing(error)
             liveState = .error(message)
             currentCaptureRuntimeState = .error(reason: message)
@@ -728,7 +736,6 @@ extension AppState {
         lastQuestionConfidence = 0.0
         lastDetectionShouldTrigger = false
         lastDetectionReason = ""
-        lastDetectionRawJSON = ""
         lastDetectionSkipReason = ""
         ignoredCandidateQuestionCount = 0
         ignoredSmallTalkCount = 0
@@ -786,7 +793,7 @@ extension AppState {
     /// prompt.
     func stopListening(
         reason: StopReason = .userRequested,
-        file: String = #file,
+        file: String = #fileID,
         line: Int = #line,
         function: String = #function
     ) {
@@ -803,10 +810,6 @@ extension AppState {
         self.stopReason = reason
         let stoppedAt = Date()
         self.lastCaptureStoppedAt = stoppedAt
-
-        print("[CaptureState] stopListening reason = \(reason)")
-        print("[CaptureState] systemCaptureRunning before stop = \(systemCaptureRunning)")
-        print("[CaptureState] called from = \(file.split(separator: "/").last ?? ""):\(line) - \(function)")
 
         addCaptureEvent(
             name: "stopListening",
@@ -864,7 +867,6 @@ extension AppState {
         lastQuestionConfidence = 0.0
         lastDetectionShouldTrigger = false
         lastDetectionReason = ""
-        lastDetectionRawJSON = ""
         lastDetectionSkipReason = ""
         ignoredCandidateQuestionCount = 0
         ignoredSmallTalkCount = 0
@@ -1074,7 +1076,7 @@ extension AppState {
     // internal for AppState extension access only
     func stopAllContinuousPipelines(
         reason: StopReason,
-        file: String = #file,
+        file: String = #fileID,
         line: Int = #line,
         function: String = #function
     ) {
@@ -1085,10 +1087,6 @@ extension AppState {
         currentCaptureRuntimeState = .stopping
         self.stopReason = reason
         self.lastCaptureStoppedAt = Date()
-
-        print("[CaptureState] stopListening reason = \(reason)")
-        print("[CaptureState] systemCaptureRunning before stop = \(systemCaptureRunning)")
-        print("[CaptureState] called from = \(file.split(separator: "/").last ?? ""):\(line) - \(function)")
 
         addCaptureEvent(
             name: "stopAllContinuousPipelines",

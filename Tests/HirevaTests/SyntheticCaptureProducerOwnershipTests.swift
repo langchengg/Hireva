@@ -253,11 +253,11 @@ private final class CaptureTransportFixture {
         CaptureOwnedURLProtocol.install(plan, host: host)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [CaptureOwnedURLProtocol.self]
-        let session = URLSession(configuration: configuration)
+        let session = ProviderNetworkSession.sameOriginProtected(copying: URLSession(configuration: configuration))
         self.session = session
         let exit = CaptureActualProducerExit()
         self.exit = exit
-        let base = OllamaQwenProvider(baseURL: URL(string: "https://" + host)!, session: session,
+        let base = OllamaQwenProvider(testingBaseURL: URL(string: "https://" + host)!, session: session,
             producerExitCheckpoint: { await exit.hold($0) })
         capture = SyntheticCaptureProvider(suffix: "transport-" + host, base: base, artifactDirectory: artifactDirectory)
         request = LocalLLMRequest(prompt: "Synthetic ownership packet", systemPrompt: nil,

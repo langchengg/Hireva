@@ -136,10 +136,10 @@ private struct PermissionAdmissionInputFixture {
             let scenario = root.appendingPathComponent("scenario.json")
             try #"{"synthetic":true,"runID":"permission-admission-test","controlledAudioProcessID":42,"controlledAudioBundleIdentifier":"synthetic.owned.player"}"#.write(
                 to: scenario, atomically: true, encoding: .utf8)
-            environment = ["HIREVA_VERIFICATION_MODE": "1",
+            environment = try reviewedSyntheticVerificationEnvironment(["HIREVA_VERIFICATION_MODE": "1",
                 "HIREVA_VERIFICATION_SCENARIO_PATH": scenario.path,
                 "HIREVA_VERIFICATION_APP_SUPPORT_DIR": support.path,
-                "HIREVA_VERIFICATION_OUTPUT_ROOT": output.path]
+                "HIREVA_VERIFICATION_OUTPUT_ROOT": output.path])
             configuration = try #require(HirevaVerificationConfiguration.load(environment: environment, bundleSourceRoot: nil))
         } catch {
             try? FileManager.default.removeItem(at: root)

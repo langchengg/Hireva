@@ -110,6 +110,11 @@ struct DocumentEmbeddingOwnershipTests {
             }
             do {
                 var settings = fixture.box.settings
+                // The existing resolver above still supplies the held mock;
+                // this action now requires a configured cloud credential scope.
+                settings.embeddingProviderKind = .customCloud
+                settings.embeddingBaseURL = "https://synthetic-embedding-owner.test/v1"
+                settings = try settings.validatedForLiveUse()
                 settings.autoGenerateEmbeddingsOnDocumentSave = false
                 app.settingsState.saveSettings(settings)
                 app.rebuildAllEmbeddings()

@@ -455,7 +455,9 @@ struct LiveRAGPrefetchEntryTests {
         try await withTaskCancellationHandler {
             do {
                 var initial = fixture.app.settings
-                initial.embeddingApiKeyAccount = "synthetic-prefetch-embedding-account"
+                initial.embeddingProviderKind = .customCloud
+                initial.embeddingBaseURL = "https://synthetic-prefetch-embedding.test/v1"
+                initial = try initial.validatedForLiveUse()
                 fixture.app.saveSettings(initial)
                 await fixture.app.handleTranscriptSegment(fixture.segment(id: "synthetic-key-cached",
                     text: "Can you explain how transaction atomicity handles partial failures?"))

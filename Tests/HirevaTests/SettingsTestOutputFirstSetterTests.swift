@@ -158,7 +158,8 @@ private final class SettingsOutputFixture {
         defaultsSuite = "com.langcheng.Hireva.tests.settings-output.\(UUID().uuidString)"
         defaults = try #require(UserDefaults(suiteName: defaultsSuite))
         var old = LLMProviderConfiguration.deepSeekDefault()
-        old.id = UUID(); old.name = "Synthetic old DeepSeek"
+        // Replace the migrated default row selected by testDeepSeekConnection().
+        old.name = "Synthetic old DeepSeek"
         old.model = "synthetic-old-config"
         provider = old
         try repository.saveProviderConfiguration(old)

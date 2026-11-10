@@ -72,11 +72,11 @@ protocol LocalLLMDiagnosticsProviding {
     var lastGenerationDiagnostics: OllamaProviderDiagnostics { get }
 }
 
-enum OllamaQwenProviderError: LocalizedError, Equatable {
+enum OllamaQwenProviderError: LocalizedError, Equatable, CustomStringConvertible {
     case ollamaNotRunning
-    case modelNotReady(String)
-    case invalidResponse(String)
-    case categorized(OllamaFailureCategory, String)
+    case modelNotReady
+    case invalidResponse
+    case categorized(OllamaFailureCategory)
 
     var category: OllamaFailureCategory {
         switch self {
@@ -84,7 +84,7 @@ enum OllamaQwenProviderError: LocalizedError, Equatable {
             return .providerHTTPError
         case .invalidResponse:
             return .responseSchemaMismatch
-        case .categorized(let category, _):
+        case .categorized(let category):
             return category
         }
     }
@@ -93,13 +93,17 @@ enum OllamaQwenProviderError: LocalizedError, Equatable {
         switch self {
         case .ollamaNotRunning:
             return "Ollama is not running on localhost."
-        case .modelNotReady(let model):
-            return "Ollama model '\(model)' is not installed."
-        case .invalidResponse(let message):
-            return message
-        case .categorized(_, let message):
-            return message
+        case .modelNotReady:
+            return "The selected Ollama model is not installed."
+        case .invalidResponse:
+            return "Ollama returned an invalid response (\(category.rawValue))."
+        case .categorized:
+            return "Local Ollama request failed (\(category.rawValue))."
         }
+    }
+
+    var description: String {
+        errorDescription ?? "Local Ollama request failed."
     }
 }
 
@@ -130,16 +134,28 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
     }
 
     init(
-        baseURL: URL = URL(string: "http://localhost:11434")!,
         session: URLSession = OllamaQwenProvider.defaultSession(),
         cacheNow: @escaping @Sendable () -> Date = { Date() },
         producerExitCheckpoint: (@Sendable (Int) async -> Void)? = nil
     ) {
-        self.baseURL = baseURL
-        self.session = session
+        self.baseURL = ProviderEndpoint.ollamaDefault.url
+        self.session = ProviderNetworkSession.sameOriginProtected(copying: session)
         self.cacheNow = cacheNow
         self.producerExitCheckpoint = producerExitCheckpoint
     }
+
+#if DEBUG
+    // Unique URLProtocol origins and explicitly opted-in isolated local runtimes.
+    // Release construction always uses the fixed loopback endpoint above.
+    init(testingBaseURL: URL, session: URLSession = OllamaQwenProvider.defaultSession(),
+        cacheNow: @escaping @Sendable () -> Date = { Date() },
+        producerExitCheckpoint: (@Sendable (Int) async -> Void)? = nil) {
+        self.baseURL = testingBaseURL
+        self.session = ProviderNetworkSession.sameOriginProtected(copying: session)
+        self.cacheNow = cacheNow
+        self.producerExitCheckpoint = producerExitCheckpoint
+    }
+#endif
 
     private static func defaultSession() -> URLSession {
         let configuration = URLSessionConfiguration.default
@@ -159,12 +175,13 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
                 lastError: nil
             )
         } catch {
+            let category = OllamaFailureCategory.classify(error)
             return LocalLLMHealth(
                 ollamaRunning: false,
                 selectedModel: modelName,
                 modelInstalled: false,
                 providerSource: .ollamaQwen,
-                lastError: error.localizedDescription
+                lastError: "Local Ollama health check failed (\(category.rawValue))."
             )
         }
     }
@@ -183,7 +200,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
         let result = try decoder.decode(OllamaGenerateResponse.self, from: data)
         guard result.error == nil, result.done == true, result.doneReason == "load",
               result.response?.isEmpty != false else {
-            throw OllamaQwenProviderError.invalidResponse("Ollama did not confirm model preparation.")
+            throw OllamaQwenProviderError.invalidResponse
         }
     }
 
@@ -222,9 +239,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
                         receivedSuccess = try emitPullLine(bufferedLine, modelName: modelName, continuation: continuation)
                     }
                     guard receivedSuccess else {
-                        throw OllamaQwenProviderError.invalidResponse(
-                            "Ollama model pull ended before its success status."
-                        )
+                        throw OllamaQwenProviderError.invalidResponse
                     }
                     self.invalidateModelCache()
                     continuation.finish()
@@ -258,7 +273,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
         let models = try await modelNamesUsingCache()
         try Task.checkCancellation()
         guard models.contains(localRequest.modelName) else {
-            throw OllamaQwenProviderError.modelNotReady(localRequest.modelName)
+            throw OllamaQwenProviderError.modelNotReady
         }
         let diagnosticsGeneration = beginDiagnosticsGeneration(modelName: localRequest.modelName)
         let (stream, continuation) = AsyncThrowingStream<LLMToken, Error>.makeStream()
@@ -327,7 +342,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
         let constrained = localRequest.responseSchema != nil && !localRequest.thinkingEnabled
         let responseSchema: OllamaResponseSchema = constrained ? .generateResponse : .chatMessageContent
         guard localRequest.responseSchemaPropertyOrder == nil || constrained else {
-            throw OllamaQwenProviderError.invalidResponse("Explicit schema order requires a non-thinking structured request.")
+            throw OllamaQwenProviderError.invalidResponse
         }
         if constrained {
             request.url = baseURL.appendingPathComponent("api/generate")
@@ -363,7 +378,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
             }
             let parsed = try accumulator.finish(requireDone: true)
             if constrained, parsed.diagnostics.doneReason == "length" {
-                throw OllamaQwenProviderError.invalidResponse("Ollama reached the context or token limit before a normal structured completion.")
+                throw OllamaQwenProviderError.invalidResponse
             }
             var diagnostics = parsed.diagnostics
             diagnostics.endpoint = request.url?.absoluteString ?? ""
@@ -414,7 +429,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
         else { propertyPaths = [] }
         guard !order.isEmpty, Set(order).count == order.count, !propertyPaths.isEmpty,
               let body = try JSONSerialization.jsonObject(with: data) as? [String: Any], body["format"] != nil else {
-            throw OllamaQwenProviderError.invalidResponse("Explicit schema order requires complete unique fields for a required object or its strict anyOf branches.")
+            throw OllamaQwenProviderError.invalidResponse
         }
         let scalarEncoder = JSONEncoder()
         func object(_ entries: [(String, Data)]) throws -> Data {
@@ -431,7 +446,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
             case .object(let values):
                 let keys = propertyPaths.contains(path) ? order : values.keys.sorted()
                 return try object(keys.map { key in
-                    guard let value = values[key] else { throw OllamaQwenProviderError.invalidResponse("Ordered schema field is absent.") }
+                    guard let value = values[key] else { throw OllamaQwenProviderError.invalidResponse }
                     return (key, try encodeSchema(value, path: path + [key]))
                 })
             case .array(let values):
@@ -446,7 +461,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
         }
         let schemaData = try encodeSchema(schema, path: [])
         return try object(body.keys.sorted().map { key in
-            guard let value = body[key] else { throw OllamaQwenProviderError.invalidResponse("Structured body field is absent.") }
+            guard let value = body[key] else { throw OllamaQwenProviderError.invalidResponse }
             let valueData: Data
             if key == "format" { valueData = schemaData }
             else { valueData = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]) }
@@ -520,7 +535,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
         continuation: AsyncThrowingStream<ModelDownloadProgress, Error>.Continuation
     ) throws -> Bool {
         guard let line = String(data: data, encoding: .utf8) else {
-            throw OllamaQwenProviderError.invalidResponse("Ollama model pull returned invalid UTF-8.")
+            throw OllamaQwenProviderError.invalidResponse
         }
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
@@ -528,13 +543,13 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
         do {
             event = try decoder.decode(OllamaPullResponse.self, from: Data(trimmed.utf8))
         } catch {
-            throw OllamaQwenProviderError.invalidResponse("Ollama model pull returned malformed JSON.")
+            throw OllamaQwenProviderError.invalidResponse
         }
         if let error = event.error, !error.isEmpty {
-            throw OllamaQwenProviderError.invalidResponse(error)
+            throw OllamaQwenProviderError.invalidResponse
         }
         guard let status = event.status, !status.isEmpty else {
-            throw OllamaQwenProviderError.invalidResponse("Ollama model pull returned no status.")
+            throw OllamaQwenProviderError.invalidResponse
         }
         let total = event.total
         if status == "success" {
@@ -563,7 +578,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
         guard !trimmed.isEmpty else { return false }
         let event = try decoder.decode(OllamaGenerateResponse.self, from: Data(trimmed.utf8))
         if let error = event.error, !error.isEmpty {
-            throw OllamaQwenProviderError.invalidResponse(error)
+            throw OllamaQwenProviderError.invalidResponse
         }
         let text = event.response ?? ""
         if !text.isEmpty {
@@ -576,10 +591,7 @@ final class OllamaQwenProvider: LocalLLMProvider, LocalLLMDiagnosticsProviding, 
     private static func validate(_ response: URLResponse) throws {
         guard let http = response as? HTTPURLResponse else { return }
         guard (200...299).contains(http.statusCode) else {
-            throw OllamaQwenProviderError.categorized(
-                .providerHTTPError,
-                "Ollama returned HTTP \(http.statusCode)."
-            )
+            throw OllamaQwenProviderError.categorized(.providerHTTPError)
         }
     }
 }

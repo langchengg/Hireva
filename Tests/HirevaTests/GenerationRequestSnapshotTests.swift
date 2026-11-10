@@ -22,7 +22,7 @@ struct GenerationRequestSnapshotTests {
         var changed = original
         changed.model = "replacement-model"
         changed.name = "Replacement provider"
-        changed.baseURL = "https://replacement.example.invalid"
+        changed.baseURL = "https://api.deepseek.com/v1"
         app.saveProviderConfiguration(changed)
         #expect(app.activeRealtimeProvider?.model == changed.model)
         await retrieval.release(question.questionText)

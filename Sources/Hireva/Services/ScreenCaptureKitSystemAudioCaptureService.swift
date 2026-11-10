@@ -383,7 +383,6 @@ final class ScreenCaptureKitSystemAudioCaptureService: NSObject, SCStreamOutput,
                         userInfo: [NSLocalizedDescriptionKey: "The previous system audio capture has not been released."])
                 }
                 if self.streamFactoryOverride == nil, isRunningUnderTestOrAutomation() {
-                    print("[ScreenCaptureKitSystemAudioCaptureService] Skipping real capture startup (running under test/automation)")
                 } else if let streamFactoryOverride = self.streamFactoryOverride {
                     let stream = try streamFactoryOverride()
                     self.own(stream: stream, revision: startRevision, receipt: receipt)
@@ -422,7 +421,7 @@ final class ScreenCaptureKitSystemAudioCaptureService: NSObject, SCStreamOutput,
                     // successful retry clears that exact diagnostic, while a
                     // genuine error starting this stream remains a start error.
                     self.lastError = previousDrainCompleted ? error.localizedDescription
-                        : "System audio stream could not stop: \(error.localizedDescription)"
+                        : "System audio stream could not stop: restart the app before capturing again."
                 }
                 throw error
             }
@@ -474,11 +473,11 @@ final class ScreenCaptureKitSystemAudioCaptureService: NSObject, SCStreamOutput,
         } catch {
             guard startFence.isCurrent(startRevision), !Task.isCancelled else { throw CancellationError() }
             if !hasAccess {
-                let errorMsg = "Enable Screen & System Audio Recording in System Settings. (\(error.localizedDescription))"
+                let errorMsg = "Enable Screen & System Audio Recording in System Settings."
                 lastError = errorMsg
                 throw NSError(domain: "ScreenCaptureKitSystemAudioCaptureService", code: -1, userInfo: [NSLocalizedDescriptionKey: errorMsg])
             } else {
-                let errorMsg = "No shareable display/window content: \(error.localizedDescription)"
+                let errorMsg = "System audio capture could not access shareable screen content."
                 lastError = errorMsg
                 throw NSError(domain: "ScreenCaptureKitSystemAudioCaptureService", code: -2, userInfo: [NSLocalizedDescriptionKey: errorMsg])
             }
@@ -537,7 +536,6 @@ final class ScreenCaptureKitSystemAudioCaptureService: NSObject, SCStreamOutput,
                 self.recordOutput(.audio, stream: stream)
                 try await stream.startCapture()
                 let resolution = usingNativeResolution ? "native fallback" : "16x16"
-                print("[ScreenCaptureKitSystemAudioCaptureService] ScreenCaptureKit audio stream started with \(resolution) resolution.")
             },
             stopStream: { stream in
                 do { try await self.stopExactStream(stream, revision: startRevision) }
@@ -545,7 +543,7 @@ final class ScreenCaptureKitSystemAudioCaptureService: NSObject, SCStreamOutput,
             },
             allowFallback: { error in
                 guard self.startFence.isCurrent(startRevision), !Task.isCancelled else { throw CancellationError() }
-                print("[ScreenCaptureKitSystemAudioCaptureService] Tiny 16x16 video stream configuration failed: code=\((error as NSError).code). Falling back to native display stream configuration.")
+                PrivacySafeLogger.audioFailure(operation: .screenCaptureCompactStream, code: (error as NSError).code)
             }
         )
 
@@ -719,7 +717,7 @@ final class ScreenCaptureKitSystemAudioCaptureService: NSObject, SCStreamOutput,
                         guard receipt.attempt?.id == id else { return }
                         receipt.attempt?.failed = true
                         if self.teardownReceipt === receipt {
-                            self.lastError = "System audio stream could not stop: \(error.localizedDescription)"
+                            self.lastError = "System audio stream could not stop: restart the app before capturing again."
                         }
                     }
                     throw error
@@ -761,7 +759,7 @@ final class ScreenCaptureKitSystemAudioCaptureService: NSObject, SCStreamOutput,
             catch {
                 if capturedReceipt.attempt?.id != attempt.id { continue }
                 if teardownReceipt?.id == capturedReceipt.id {
-                    lastError = "System audio stream could not stop: \(error.localizedDescription)"
+                    lastError = "System audio stream could not stop: restart the app before capturing again."
                 }
                 throw error
             }
@@ -780,7 +778,7 @@ final class ScreenCaptureKitSystemAudioCaptureService: NSObject, SCStreamOutput,
         do { try await capturedStop.value }
         catch {
             if teardownReceipt?.attempt?.task == capturedStop {
-                lastError = "System audio stream could not stop: \(error.localizedDescription)"
+                lastError = "System audio stream could not stop: restart the app before capturing again."
             }
             throw error
         }
@@ -808,7 +806,7 @@ final class ScreenCaptureKitSystemAudioCaptureService: NSObject, SCStreamOutput,
             } catch {
                 // Report the stop error while admitted PCM is still being drained.
                 // A failed SDK stop keeps the native stream/output ownership below.
-                lastError = "System audio stream could not stop: \(error.localizedDescription)"
+                lastError = "System audio stream could not stop: restart the app before capturing again."
                 nativeStop = .failure(error)
             }
         }
@@ -1211,13 +1209,6 @@ private final class SystemAudioPCMProcessor: Sendable {
         }
         let rms = sqrt(sum / Float(channelCount * frameLength))
         let db = 20 * log10(max(Double(rms), 0.000_001))
-        let now = Date()
-        if now.timeIntervalSince(lastLogTimestamp) >= 1 {
-            lastLogTimestamp = now
-            print(String(format: "[ScreenCaptureKitSystemAudioCaptureService] Real CMSampleBuffer received: timestamp = %.3f s | Converted format = %@ | sampleRate = %.1f Hz | channelCount = %d | frameLength = %d | system audio dBFS = %.1f dB | totalBuffers = %d",
-                timestamp, buffer.format.description, buffer.format.sampleRate,
-                channelCount, frameLength, db, count))
-        }
         return (Double(rms), db)
     }
 

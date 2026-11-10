@@ -230,13 +230,17 @@ enum InterviewQuestionRouter {
     /// feature roots retain this child through actual cleanup; stream-only
     /// providers expose no additional completion capability.
     private static func routingOutput(provider: any LocalLLMProvider, questionID: String, request: LocalLLMRequest) async throws -> String {
-        func observe(_ phase: String) {
-            guard let runID = VerificationTiming.runID, let ticks = VerificationTiming.hostTicks() else { return }
+        func observe(_ phase: PrivacySafeLogger.RouterPhase) {
+            guard VerificationTiming.enabled, let ticks = VerificationTiming.hostTicks() else { return }
             let diagnostics = (provider as? LocalLLMDiagnosticsProviding)?.lastGenerationDiagnostics
-            let category = diagnostics?.finalErrorCategory?.rawValue ?? "none"
-            print("[RouterTiming] run=\(runID) question=\(questionID) phase=\(phase) hostTicks=\(ticks) transport=\(diagnostics?.transportRequestCount ?? -1) chunks=\(diagnostics?.chunksReceived ?? -1) firstContent=\(diagnostics?.firstContentObserved ?? false) completed=\(diagnostics?.streamCompleted ?? false) error=\(category)")
-            if let diagnostics, phase == "joined" {
-                print("[RouterDuration] scope=providerLatest run=\(runID) question=\(questionID) totalNS=\(diagnostics.totalDurationNS.map(String.init) ?? "unknown") loadNS=\(diagnostics.loadDurationNS.map(String.init) ?? "unknown") promptEvalNS=\(diagnostics.promptEvalDurationNS.map(String.init) ?? "unknown") evalNS=\(diagnostics.evalDurationNS.map(String.init) ?? "unknown")")
+            PrivacySafeLogger.routerTiming(phase: phase, hostTicks: ticks,
+                transportRequests: diagnostics?.transportRequestCount ?? -1, chunks: diagnostics?.chunksReceived ?? -1,
+                firstContent: diagnostics?.firstContentObserved ?? false, completed: diagnostics?.streamCompleted ?? false,
+                failure: diagnostics?.finalErrorCategory)
+            if let diagnostics, phase == .joined {
+                PrivacySafeLogger.routerDuration(totalNS: diagnostics.totalDurationNS,
+                    loadNS: diagnostics.loadDurationNS, promptEvalNS: diagnostics.promptEvalDurationNS,
+                    evalNS: diagnostics.evalDurationNS)
             }
         }
         let stream: AsyncThrowingStream<LLMToken, Error>
@@ -251,30 +255,30 @@ enum InterviewQuestionRouter {
                 producer = nil
             }
         } catch {
-            observe("startupFailed")
+            observe(.startupFailed)
             throw error
         }
-        observe("providerReady")
+        observe(.providerReady)
         do {
             return try await withTaskCancellationHandler {
                 try Task.checkCancellation()
                 var output = ""
                 for try await token in stream {
                     try Task.checkCancellation()
-                    if output.isEmpty && !token.text.isEmpty { observe("firstContent") }
+                    if output.isEmpty && !token.text.isEmpty { observe(.firstContent) }
                     output += token.text
                     guard output.utf8.count <= 3000 else { throw MaterialError.invalid("Routing output budget") }
                 }
-                observe("streamEnd")
+                observe(.streamEnd)
                 await producer?.value
-                observe("joined")
+                observe(.joined)
                 try Task.checkCancellation()
                 return output
             } onCancel: { producer?.cancel() }
         } catch {
             producer?.cancel()
             await producer?.value
-            observe("failed")
+            observe(.failed)
             throw error
         }
     }

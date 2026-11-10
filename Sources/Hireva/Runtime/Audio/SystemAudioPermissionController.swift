@@ -303,7 +303,9 @@ final class SystemAudioPermissionController: ObservableObject {
     /// creating a task outside this owner. The returned handle is read-only.
     @discardableResult
     func requestExplicitProbe() -> Task<ScreenSystemAudioPermissionProbeResult, Error>? {
-        beginProbe()?.task
+        guard !closed, cleanupFailure == nil, diagnosticCapture == nil else { return nil }
+        if let current, !current.task.isCancelled { return current.task }
+        return beginProbe()?.task
     }
 
     func probeNow() async throws -> ScreenSystemAudioPermissionProbeResult {

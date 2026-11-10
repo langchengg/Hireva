@@ -191,12 +191,12 @@ class PermissionService {
         case .authorized:
             return .authorized
         case .denied, .restricted:
-            print("[Permission] Microphone request bypassed (already \(current.rawValue))")
+            PrivacySafeLogger.permissionEvent(.microphoneRequestNotEligible)
             return current
         case .notDetermined:
             let granted = await withCheckedContinuation { continuation in
                 let completion: @Sendable (Bool) -> Void = { granted in
-                    print("[Permission] Microphone request returned granted = \(granted)")
+                    PrivacySafeLogger.microphonePermissionRequestCompleted(granted: granted)
                     continuation.resume(returning: granted)
                 }
                 if let microphoneAuthorizationRequest {
@@ -257,7 +257,7 @@ class PermissionService {
             return
         }
         if isRunningUnderTestOrAutomation() {
-            print("[Permission] requestScreenRecording skipped (running under test/automation)")
+            PrivacySafeLogger.permissionEvent(.screenRequestSuppressedForAutomation)
             return
         }
         _ = CGRequestScreenCaptureAccess()

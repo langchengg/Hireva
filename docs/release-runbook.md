@@ -85,10 +85,8 @@ build cache, DB, trace, Keychain, and transcript data.
 
 This is a controlled local-use handoff/archive package, not a portable public
 release.
-The current build identity embeds the source workspace's absolute `dist` path,
-so launching the copied app elsewhere can display the existing stale-build
-warning. Run and verify the canonical `dist/Hireva.app` when an
-unambiguous build-identity check is required.
+Release build identity omits source-workspace and expected-bundle absolute
+paths. Debug development builds may include them only through explicit opt-in.
 
 ## Configure the DeepSeek Key
 
@@ -198,3 +196,16 @@ Developer ID Application signature with hardened runtime, has been notarized,
 has the notarization ticket stapled, passes Gatekeeper assessment, and has been
 validated on a clean Mac. Notarization submission is not part of the default
 local release workflow.
+
+Every Developer ID build, verification, package, and notarization command must
+receive `HIREVA_EXPECTED_TEAM_IDENTIFIER` as an explicit 10-character Team ID;
+the release tools never infer it from the artifact. Developer ID DMG creation
+additionally requires the explicitly installed `HIREVA_SIGNING_IDENTITY` and
+`HIREVA_ALLOW_DISTRIBUTION_DMG=1`. Notarization separately requires both the
+operator-selected Keychain profile and
+`HIREVA_ALLOW_NOTARIZATION_SUBMIT=1`; possessing a profile is not authorization.
+Use placeholders in runbooks and logs; do not commit real identity, Team ID,
+profile, certificate, or credential values. Submit the manifest-checksummed
+signed DMG, preserve it unchanged, and distribute only the separately
+checksummed stapled DMG after ticket, disk-image, signature, and Gatekeeper
+validation.

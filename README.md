@@ -66,7 +66,7 @@ Floating Interview Assistant + local SQLite history
 
 Hireva is built with Swift, SwiftUI, Swift Package Manager, ScreenCaptureKit, AVFoundation, Apple Speech, Swift Concurrency, GRDB, and SQLite. Its local ASR path runs NVIDIA Parakeet TDT through a bundled native `sherpa-onnx` and ONNX Runtime helper, while local answer generation uses Qwen3.5 through Ollama's streaming API. DeepSeek remains an optional cloud-backed provider for users who explicitly configure it.
 
-Hireva is **local-first**, not local-only. The recommended Parakeet + Qwen configuration can keep interview transcription and answer generation on the Mac. Apple Speech behavior depends on macOS, while optional DeepSeek or cloud embedding providers send selected content to their configured remote services.
+Hireva is **local-first**, not local-only. The recommended Parakeet + Qwen configuration can keep interview transcription and answer generation on the Mac. Apple Speech may process captured audio on Apple servers depending on macOS and locale, while optional DeepSeek or cloud embedding providers send selected content to their configured remote services.
 
 ## Why Hireva?
 
@@ -176,21 +176,27 @@ Hireva currently ships as a source-built developer preview for Apple Silicon Mac
 
 #### Option 1 — Install from a local DMG
 
-Build the app and create the DMG:
+Build a release-configuration app without launching it, then create the DMG in
+a new output directory:
 
 ```bash
 git clone https://github.com/langchengg/Hireva.git
 cd Hireva
-./scripts/package_dmg.sh
+HIREVA_SIGNING_MODE=adhoc HIREVA_BUILD_CONFIGURATION=release \
+  ./script/build_and_run.sh --build-only
+mkdir -p "$HOME/Developer/HirevaReleaseCandidates"
+./scripts/package_dmg.sh "$(python3 script/artifact_lifecycle.py paths)" \
+  "$HOME/Developer/HirevaReleaseCandidates/0.1.0-1-adhoc"
 ```
 
-The package is written to:
+The package and its JSON provenance manifest are written to:
 
 ```text
-~/Developer/HirevaArtifacts/<repository-id>/release/Hireva-0.1.0-arm64.dmg
+~/Developer/HirevaReleaseCandidates/0.1.0-1-adhoc/Hireva-0.1.0-1-arm64.dmg
+~/Developer/HirevaReleaseCandidates/0.1.0-1-adhoc/Hireva-0.1.0-1-arm64.manifest.json
 ```
 
-1. Open `Hireva-0.1.0-arm64.dmg`.
+1. Open `Hireva-0.1.0-1-arm64.dmg`.
 2. Drag **Hireva** into the **Applications** folder.
 3. Launch Hireva from Applications.
 4. Complete the requested microphone and/or Screen & System Audio Recording permissions.
@@ -227,7 +233,7 @@ git clone https://github.com/langchengg/Hireva.git
 cd Hireva
 swift package resolve
 swift test
-./script/build_and_run.sh --verify
+./script/build_and_run.sh --build-only
 ```
 
 Without explicit verification configuration, `--verify` uses normal product storage; it is not an isolation flag.
@@ -361,7 +367,7 @@ Interview audio is processed locally after the Parakeet model is installed. Qwen
 
 | Choice | Data boundary |
 | --- | --- |
-| Apple Speech | Audio is processed through Apple's Speech framework; do not assume offline behavior for every macOS/locale configuration |
+| Apple Speech | Captured audio may be processed on Apple servers depending on macOS and locale; do not treat this path as local-only |
 | DeepSeek | The prompt and selected interview context are sent over HTTPS to the configured remote provider |
 | Cloud embeddings | Selected text is sent to the user-configured embedding endpoint |
 | Parakeet model installation | Downloads the pinned model from trusted GitHub release hosts; interview content is not sent with the model request |
@@ -380,8 +386,12 @@ swift build
 swift test
 ./scripts/runtime_smoke.sh --suite all
 ./scripts/verify_runtime_stability.sh
-./script/build_and_run.sh --verify
-./scripts/package_dmg.sh
+./script/build_and_run.sh --build-only
+HIREVA_SIGNING_MODE=adhoc HIREVA_BUILD_CONFIGURATION=release \
+  ./script/build_and_run.sh --build-only
+mkdir -p "$HOME/Developer/HirevaReleaseCandidates"
+./scripts/package_dmg.sh "$(python3 script/artifact_lifecycle.py paths)" \
+  "$HOME/Developer/HirevaReleaseCandidates/0.1.0-1-adhoc"
 ```
 
 `script/build_and_run.sh` is the canonical build/sign/launch entrypoint for the SwiftPM GUI application. It publishes to the managed application path, bundles the native Parakeet runtime and required notices, and signs nested code according to the explicit signing mode. `--build-only` builds without launching; the normal run mode launches and verifies the process.
@@ -413,6 +423,25 @@ acceptance. For a serial comparison use
 `swift test --disable-automatic-resolution --no-parallel`; keep default, opt-in
 model and hardware results separate.
 
+With explicit app and output paths, `scripts/package_dmg.sh` consumes the
+existing signed release app, reuses the strict release validator before and
+after a read-only image mount, and refuses existing output directories. It
+retains the DMG and JSON provenance manifest without building, launching,
+re-signing the app, notarizing, stapling, or uploading. Use a new output
+directory for each candidate. The no-argument shortcut first builds the managed
+release app and retains the DMG and manifest together under
+`~/Developer/HirevaArtifacts/<repository-id>/release/Hireva-<version>-<build>-arm64/`;
+it also refuses an existing result directory. Developer ID input
+additionally requires an explicit signing identity, 10-character
+`HIREVA_EXPECTED_TEAM_IDENTIFIER`, and
+`HIREVA_ALLOW_DISTRIBUTION_DMG=1` operator authorization; only that mode signs
+and strictly verifies the completed DMG. `script/release/notarize_release.sh`
+submits the checksummed signed DMG only after separate explicit authorization,
+preserves Apple's response and log, and emits a separately checksummed stapled
+DMG after ticket and Gatekeeper validation. Never place a real Team ID, signing
+identity, notary profile, or credential in repository files or artifact
+metadata.
+
 Useful engineering references:
 
 - [Code Map](docs/code-map.md)
@@ -427,7 +456,7 @@ Useful engineering references:
 - Local Parakeet is experimental and produces final utterance transcripts rather than true word-by-word partial ASR.
 - Parakeet opportunity vocabulary is off by default. The local-model setting uses at most 32 reviewed short English skill terms from the selected opportunity on the next listening start. It uses contextual decoding, not transcript replacement; approximate tokenizer scores and word-bias regressions remain limitations. Context changes during startup cancel admission; changes during listening apply on restart.
 - Ollama is a separately installed and operated local service; Qwen is not bundled in the DMG. Capture startup now makes a bounded local model-preparation request within its existing cancellation owner; this does not extend the question deadline or guarantee a warm model.
-- Apple Speech availability and on-device behavior depend on macOS and locale. Chinese text support does not imply Chinese ASR: the current Parakeet path has no verified Chinese support, and no WhisperKit adapter/model was installed in this change.
+- Apple Speech availability and on-device behavior depend on macOS and locale; captured audio may be processed on Apple servers. Chinese text support does not imply Chinese ASR: the current Parakeet path has no verified Chinese support, and no WhisperKit adapter/model was installed in this change.
 - Automatic routing uses a bounded local structured classifier and evidence-boundary checks, with documented misses. Claim checks and subjective feedback are not independent fact verification or calibrated hiring predictions. Explicit Practice task selection is available; see the current acceptance report for measured quality and failure counts.
 - Product routing reaches its frozen exposed diagnostic gate, while technical answers and Practice feedback still fail semantic acceptance. Three final default-mode test runs and a serial control pass on the recorded frozen source; earlier aggregate failures retain their own evidence. The observed no-admitted-state rate increased from 7/50 to 8/50, so the frozen performance non-degradation gate fails. See the acceptance report for exact denominators, skips and timing limits.
 - OCR does not preserve code indentation reliably or interpret diagrams. DOCX list numbering/layout may require manual review.

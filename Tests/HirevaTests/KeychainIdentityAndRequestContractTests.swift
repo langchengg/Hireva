@@ -21,12 +21,12 @@ struct KeychainIdentityAndRequestContractTests {
     func actualClientsReadEachRequestFromTheSameAccountWithTheirExistingPolicies() throws {
         let store = RequestPolicyStore()
         let keys = KeychainService(store: store)
-        let account = "synthetic.shared-provider"
         var configuration = LLMProviderConfiguration.openAICompatibleDefault()
-        configuration.apiKeyAccount = account
         configuration.baseURL = "https://synthetic-contract.invalid/v1"
+        configuration = try configuration.validatedForLiveUse()
+        let account = try #require(configuration.apiKeyAccount)
         let llm = OpenAICompatibleLLMClient(apiKeyStore: keys)
-        let embedding = CloudEmbeddingProvider(baseURL: configuration.baseURL, apiKeyAccount: account,
+        let embedding = CloudEmbeddingProvider(endpoint: try ProviderEndpoint(configuration.baseURL, policy: .cloudEmbedding), apiKeyAccount: account,
             modelName: "synthetic-embedding", dimensions: 3, apiKeyStore: keys)
 
         try keys.saveAPIKey("synthetic-first", account: account)
@@ -77,6 +77,9 @@ private final class RequestPolicyStore: KeychainStore, Sendable {
             return state.values[Key(service: service, account: account)]
         }
         return data.flatMap { String(data: $0, encoding: .utf8) }
+    }
+    func genericPasswordAccounts(service: String) throws -> Set<String> {
+        state.withLock { state in Set(state.values.keys.filter { $0.service == service }.map(\.account)) }
     }
     func deleteGenericPassword(service: String, account: String) throws {
         _ = state.withLock { $0.values.removeValue(forKey: Key(service: service, account: account)) }

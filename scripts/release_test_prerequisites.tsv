@@ -1,0 +1,6 @@
+check_id	gate	lane	status_policy	privacy_or_isolation_constraint
+HirevaTests.ParakeetNativeRuntimeTests/realRuntimePreservesMultipleUtterancesInOneStream()	HIREVA_REAL_PARAKEET_STREAM_TEST plus helper, model, generated-audio, and provenance paths	local_parakeet	REQUIRED_IN_RECONCILED_RUN	On-device macOS TTS only; SHA-bound manifest declares no real personal data; model stays outside the app bundle
+HirevaTests.LocalModelsSetupTests/realOllamaQwenProviderSmokeWhenExplicitlyEnabled()	HIREVA_REAL_OLLAMA_SMOKE	local_ollama	REQUIRED_IN_RECONCILED_RUN	Local Ollama only; no remote credential
+HirevaTests.AutomaticInterviewContextTests/localQwenStructuredExtractionIsGroundedWhenExplicitlyEnabled()	RUN_LOCAL_QWEN_EXTRACTION_TEST plus healthy local Ollama model	local_ollama	REQUIRED_IN_RECONCILED_RUN	Synthetic document only; no user CV or JD
+external.deepseek.connectivity	explicit release-owner approval plus a disposable test credential	remote_provider	NOT_RUN_POLICY_NO_SECRET	No credential or network submission is permitted in the automated RC run
+external.deepseek.model-output-quality	explicit release-owner approval plus synthetic prompt fixtures	remote_provider	NOT_RUN_POLICY_NO_SECRET	Synthetic context only; never upload a user CV, JD, transcript, or production database

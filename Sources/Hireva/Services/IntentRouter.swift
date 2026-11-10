@@ -222,8 +222,21 @@ enum IntentRouter {
         let personalWorkComparison = containsAny(text, ["complement", "compare", "contrast", "difference"]) &&
             text.components(separatedBy: "your ").count >= 3 &&
             containsAny(text, ["work", "experience", "project"])
-        return personalWorkComparison || containsAny(text, ["compare the projects", "difference between the projects", "how were the projects different", "contrast the projects"]) ||
-            (text.contains("difference between") && text.components(separatedBy: "project").count >= 3)
+        let comparison = containsAny(text, [
+            "compare", "comparison", "difference between", "different from", "contrast", "complement"
+        ])
+        let comparableWorkKinds = ["project", "service", "system", "product", "initiative", "application", "pipeline"]
+        let namesMultipleWorkItems = comparableWorkKinds.contains { workKind in
+            text.components(separatedBy: workKind).count >= 3
+        }
+        let relatesOwnedWork = containsAny(text, [
+            "complement your", "compare your", "different from your", "difference between your"
+        ]) && containsAny(text, [
+            "work", "experience", "project", "service", "system", "product", "initiative"
+        ])
+        return personalWorkComparison || text.contains("how were the projects different") || comparison && (namesMultipleWorkItems || containsAny(text, [
+            "the projects", "the services", "the systems", "the products", "the initiatives"
+        ]) || relatesOwnedWork)
     }
 
     private static func containsAny(_ text: String, _ needles: [String]) -> Bool {

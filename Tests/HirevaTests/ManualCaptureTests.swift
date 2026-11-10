@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import os
 import Testing
 import AVFoundation
@@ -1179,5 +1180,207 @@ struct ManualCaptureTests {
             throw error
         }
         await appState.shutdownForTesting()
+    }
+}
+
+// These incoming failure scenarios exercise the retained Manual owner, not
+// the replaced AppState runtime slots or a second finalization coordinator.
+private enum MergedManualFailureScenario: CaseIterable, Equatable, Sendable {
+    case audioStart, speechStart, speechDenied, probeDenied, speechDuringAudioStart, audioAfterStart
+}
+
+@Suite(.serialized)
+@MainActor
+private struct MergedManualCaptureFailureTests {
+    @Test(.timeLimit(.minutes(1)), arguments: MergedManualFailureScenario.allCases)
+    func startupAndRuntimeFailuresReleaseOwnedManualWork(scenario: MergedManualFailureScenario) async throws {
+        let fixture = MergedManualCaptureFailureFixture(scenario: scenario)
+        let errors = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let observation = fixture.controller.stateUpdates.sink { state in
+            if case .error = state { errors.continuation.yield(()) }
+        }
+        defer { observation.cancel(); errors.continuation.finish(); fixture.audioEntered.continuation.finish() }
+        do {
+            fixture.controller.start(configuration: .init(
+                source: scenario == .speechDenied || scenario == .probeDenied ? .systemAudio : .microphone,
+                maxDuration: 10, showTranscriptBeforeSending: true, autoSendAfterTranscription: false))
+            let startup = try #require(fixture.controller.startupTask)
+            if scenario == .speechDuringAudioStart {
+                _ = try await TestEventWaitTrace(label: "merged-manual.audio-start")
+                    .nextEvent(in: fixture.audioEntered.stream, event: "audio-start-entered")
+                let failSpeech = try #require(fixture.speechFailure)
+                failSpeech("Synthetic recognition failure during audio startup")
+            } else {
+                await startup.value
+                if scenario == .audioAfterStart {
+                    #expect(fixture.controller.state == .recording)
+                    let failAudio = try #require(fixture.audioFailure)
+                    failAudio(MergedManualCaptureFailureFixture.Failure.injected)
+                }
+            }
+            _ = try await TestEventWaitTrace(label: "merged-manual.failed")
+                .nextEvent(in: errors.stream, event: "owner-error")
+            #expect(fixture.controller.error != nil)
+            #expect(fixture.controller.state != .recording)
+            #expect(fixture.readyCount == 0)
+            #expect(fixture.controller.transcript.isEmpty)
+            switch scenario {
+            case .speechDenied, .probeDenied:
+                #expect(fixture.speechStarts == 0)
+                #expect(fixture.audioStarts == 0)
+            case .speechStart:
+                #expect(fixture.speechStarts == 1)
+                #expect(fixture.audioStarts == 0)
+            default:
+                #expect(fixture.speechStarts == 1)
+                #expect(fixture.audioStarts == 1)
+            }
+            await fixture.startGate.release()
+            await startup.value
+            try await fixture.shutdown()
+            #expect(fixture.speechCancels > 0)
+            #expect(fixture.audioCancels > 0)
+            #expect(fixture.controller.pendingTaskCount == 0)
+            #expect(!fixture.controller.hasUnreleasedResources)
+        } catch {
+            await fixture.startGate.release()
+            try? await fixture.shutdown()
+            throw error
+        }
+    }
+    @Test(.timeLimit(.minutes(1)))
+    func lateCancelledStartupFailureCannotOverwriteReplacementCapture() async throws {
+        let fixture = MergedManualCaptureFailureFixture(
+            scenario: .speechDuringAudioStart, failFirstAudioAfterRelease: true)
+        defer { fixture.audioEntered.continuation.finish() }
+        let configuration = ManualCaptureController.Configuration(
+            source: .microphone, maxDuration: 10,
+            showTranscriptBeforeSending: true, autoSendAfterTranscription: false)
+        do {
+            fixture.controller.start(configuration: configuration)
+            let originalStartup = try #require(fixture.controller.startupTask)
+            _ = try await TestEventWaitTrace(label: "merged-manual.cancelled-audio-start")
+                .nextEvent(in: fixture.audioEntered.stream, event: "original-start-entered")
+            let oldSpeechFailure = try #require(fixture.speechFailure)
+            let oldAudioFailure = try #require(fixture.audioFailure)
+
+            fixture.controller.start(configuration: configuration)
+            let replacementStartup = try #require(fixture.controller.startupTask)
+            #expect(fixture.controller.state == .waitingForPermission)
+            #expect(fixture.audioStarts == 1)
+            oldSpeechFailure("Synthetic late error from cancelled Speech startup")
+            await fixture.startGate.release()
+            await originalStartup.value
+            await replacementStartup.value
+
+            #expect(fixture.speechStarts == 2)
+            #expect(fixture.audioStarts == 2)
+            #expect(fixture.controller.state == .recording)
+            #expect(fixture.controller.error == nil)
+            let replacementRevision = fixture.controller.revision
+            oldSpeechFailure("Synthetic old Speech callback after replacement")
+            oldAudioFailure(MergedManualCaptureFailureFixture.Failure.injected)
+            #expect(fixture.controller.revision == replacementRevision)
+            #expect(fixture.controller.state == .recording)
+            #expect(fixture.controller.error == nil)
+            #expect(fixture.readyCount == 0)
+            try await fixture.shutdown()
+            #expect(fixture.controller.pendingTaskCount == 0)
+            #expect(!fixture.controller.hasUnreleasedResources)
+        } catch {
+            await fixture.startGate.release()
+            try? await fixture.shutdown()
+            throw error
+        }
+    }
+}
+
+private actor MergedManualStartGate {
+    private var open = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+    func wait() async {
+        guard !open else { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+    func release() {
+        open = true
+        let waiting = waiters
+        waiters.removeAll()
+        waiting.forEach { $0.resume() }
+    }
+}
+
+@MainActor
+private final class MergedManualFailurePermissions: PermissionService {
+    let speechDenied: Bool
+    init(speechDenied: Bool) { self.speechDenied = speechDenied; super.init() }
+    override func snapshot() -> PermissionSnapshot {
+        .init(microphone: .granted, speechRecognition: speechDenied ? .denied : .granted,
+            screenRecording: .granted, systemAudioCapture: .granted)
+    }
+    override func refreshPermissions() -> PermissionSnapshot { snapshot() }
+    override func checkMicrophonePermission() -> MicrophonePermissionState { .authorized }
+    override func speechStatus() -> PermissionState { speechDenied ? .denied : .granted }
+    override func requestMicrophonePermission() async -> MicrophonePermissionState { .authorized }
+    override func requestSpeechRecognition() async -> PermissionState { speechStatus() }
+}
+
+@MainActor
+private final class MergedManualCaptureFailureFixture {
+    enum Failure: Error { case injected }
+    let startGate = MergedManualStartGate()
+    let audioEntered = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let systemPermissions: SystemAudioPermissionController
+    var controller: ManualCaptureController!
+    var speechStarts = 0
+    var audioStarts = 0
+    var speechCancels = 0
+    var audioCancels = 0
+    var readyCount = 0
+    var speechFailure: (@Sendable (String) -> Void)?
+    var audioFailure: (@Sendable (Error) -> Void)?
+
+    init(scenario: MergedManualFailureScenario, failFirstAudioAfterRelease: Bool = false) {
+        let permissions = MergedManualFailurePermissions(speechDenied: scenario == .speechDenied)
+        systemPermissions = SystemAudioPermissionController(permissions: permissions,
+            initialSnapshot: permissions.snapshot(), probe: {
+                .init(preflightGranted: scenario != .probeDenied,
+                    shareableContentProbeSucceeded: scenario != .probeDenied,
+                    streamAudioProbeSucceeded: scenario != .probeDenied,
+                    errorDescription: nil, likelyIdentityMismatch: false)
+            }, stopProbe: {})
+        let audio = ManualCaptureCapabilities.Audio(start: { [weak self] _, _, onFailure, _ in
+            guard let self else { throw CancellationError() }
+            audioStarts += 1
+            audioFailure = onFailure
+            audioEntered.continuation.yield(())
+            if scenario == .audioStart { throw Failure.injected }
+            if scenario == .speechDuringAudioStart {
+                let startingRound = audioStarts
+                await startGate.wait()
+                if failFirstAudioAfterRelease && startingRound == 1 { throw Failure.injected }
+            }
+        }, stop: { .init(buffers: [], bufferCount: 0, lastBufferTimestamp: nil, drain: nil) },
+            cancel: { [weak self] in self?.audioCancels += 1; return nil },
+            finishStop: { if let stop = $0 { try await stop.task.value } },
+            retryStop: { try await $0.task.value }, duration: { 0 }, level: { 0 }, decibels: { -90 },
+            bufferCount: { 0 }, lastBufferTimestamp: { nil },
+            changes: Empty<Void, Never>().eraseToAnyPublisher())
+        let speech = ManualCaptureCapabilities.Speech(start: { [weak self] _, _, onError in
+            guard let self else { throw CancellationError() }
+            speechStarts += 1
+            speechFailure = onError
+            if scenario == .speechStart { throw Failure.injected }
+        }, append: { _ in }, finalize: { _ in "Unused synthetic transcript" },
+            cancel: { [weak self] in self?.speechCancels += 1 })
+        controller = ManualCaptureController(dependencies: .init(permissions: permissions,
+            systemPermissions: systemPermissions, audio: audio, speech: speech,
+            prepareLiveTeardown: { nil }, feedback: { _ in }, clearFeedback: { _ in },
+            onReady: { [weak self] _, _ in self?.readyCount += 1 }))
+    }
+
+    func shutdown() async throws {
+        try await controller.shutdown()
+        try await systemPermissions.shutdown()
     }
 }

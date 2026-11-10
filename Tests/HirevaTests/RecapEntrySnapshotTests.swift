@@ -47,7 +47,7 @@ struct RecapEntrySnapshotTests {
             try await fixture.routingGate.waitUntilEntered()
             var replacement = fixture.configuration
             replacement.model = "replacement-remote-recap-model"
-            replacement.baseURL = "https://replacement.invalid"
+            replacement.baseURL = "https://api.deepseek.com/v1"
             try fixture.app.settingsRepository.saveProviderConfiguration(replacement)
             fixture.routingGate.releaseAll()
             try await fixture.join(try #require(roots.last))
@@ -139,7 +139,7 @@ final class RecapEntryFixture {
             var provider = try #require(settings.providerConfigurations().first { $0.kind == .deepSeek })
             provider.name = "Synthetic recap provider"
             provider.model = "submitted-remote-recap-model"
-            provider.baseURL = "https://submitted.invalid"
+            provider.baseURL = "https://api.deepseek.com"
             provider.apiKeyAccount = nil
             try settings.saveProviderConfiguration(provider)
             try settings.setActiveRecapProvider(id: provider.id)

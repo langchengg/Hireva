@@ -234,7 +234,7 @@ struct SystemAudioNativeErrorBoundaryTests {
             catch { replacementRejected = true }
             #expect(replacementRejected)
             #expect(creations == 1)
-            #expect(service.lastError?.contains("SDK stop rejected") == true)
+            #expect(service.lastError == "System audio stream could not stop: restart the app before capturing again.")
         } catch {
             await cleanup()
             throw error

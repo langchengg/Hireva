@@ -121,12 +121,12 @@ struct VerificationPreferenceIsolationTests {
             }
             let scenario = root.appendingPathComponent("scenario.json")
             try "{\"synthetic\":true,\"runID\":\"\(runID)\"}".write(to: scenario, atomically: true, encoding: .utf8)
-            configuration = try #require(HirevaVerificationConfiguration.load(environment: [
+            configuration = try #require(HirevaVerificationConfiguration.load(environment: try reviewedSyntheticVerificationEnvironment([
                 "HIREVA_VERIFICATION_MODE": "1",
                 "HIREVA_VERIFICATION_SCENARIO_PATH": scenario.path,
                 "HIREVA_VERIFICATION_OUTPUT_ROOT": output.path,
                 "HIREVA_VERIFICATION_APP_SUPPORT_DIR": support.path
-            ], bundleSourceRoot: nil))
+            ]), bundleSourceRoot: nil))
             defaults = try #require(UserDefaults(suiteName: configuration.userDefaultsSuiteName))
             otherDomain = "com.langcheng.Hireva.tests.other-preferences.\(runID)"
             otherDefaults = try #require(UserDefaults(suiteName: otherDomain))
