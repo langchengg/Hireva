@@ -70,6 +70,40 @@ struct SoakResourceMetricsTests {
     }
 
     @Test
+    func absolutePathsIsolateSameNamedProcessesAndOverrideHelperDiscovery() throws {
+        let app = "/tmp/Validation Build/Hireva"
+        let helper = "/tmp/Validation Build/Helper"
+        let configuration = try SoakResourceMetricsCLI.parse(arguments: [
+            "--output", "/tmp/metrics.csv", "--process-name", "Hireva", "--process-path", app,
+            "--helper-name", "Helper", "--helper-path", helper
+        ])
+        let records = SoakProcessListParser.parse("""
+            10 1 1.0 256 \(app)
+            11 1 1.0 256 /Applications/Hireva
+            12 1 1.0 256 Hireva
+            13 10 1.0 256 /tmp/other/Helper
+            14 1 1.0 256 \(helper)
+            15 1 1.0 256 Helper
+            """)
+        #expect(records[2].executablePath == nil)
+        let snapshot = SoakProcessSnapshot.make(records: records, processName: configuration.processName,
+            processExecutablePath: configuration.processExecutablePath, helperProcessNames: configuration.helperProcessNames,
+            helperExecutablePaths: configuration.helperExecutablePaths)
+        #expect(snapshot.appProcessIDs == [10])
+        #expect(snapshot.helperProcessIDs == [14])
+        #expect(configuration.databaseURL == nil && configuration.traceURL == nil && configuration.lifecycleMetricsURL == nil)
+        for option in ["--helper-path", "--process-path"] {
+            for path in ["", "relative/path"] {
+                #expect(throws: SoakResourceMetricsError.self) {
+                    try SoakResourceMetricsCLI.parse(arguments: [
+                        "--output", "/tmp/metrics.csv", "--process-name", "Hireva", option, path
+                    ])
+                }
+            }
+        }
+    }
+
+    @Test
     func lifecycleTrackerCountsRestartsAndHelperCleanup() {
         var tracker = SoakProcessLifecycleTracker()
         let first = tracker.update(with: snapshot(app: [100], helpers: [101], ollama: [200]))
@@ -412,6 +446,19 @@ struct SoakResourceMetricsTests {
     }
 
     @Test
+    func collectorKeepsScheduledEndpointWhenSleepReturnsSlightlyLate() throws {
+        let directory = makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let clock = TestSoakMonotonicClock()
+        clock.wakeDelay = 0.002
+        let runner = ScriptedSoakCommandRunner(outputs: Array(repeating: psOutput(appProcessIDs: [100]), count: 3))
+        let configuration = try collectorConfiguration(directory: directory, durationSeconds: 10)
+        let summary = try SoakResourceMetricsCollector(configuration: configuration, runner: runner, clock: clock).run()
+        #expect(summary.exactTargetSampleCount == 3)
+        #expect(summary.expectedSampleCount == 3)
+    }
+
+    @Test
     func soakRunnerBuildsAssignedSourceAndAvoidsNameBasedKilling() throws {
         let repositoryRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -427,6 +474,8 @@ struct SoakResourceMetricsTests {
         #expect(script.contains("--max-bytes"))
         #expect(!script.contains("pkill"))
         #expect(!script.contains("killall"))
+        #expect(!script.contains("Library/Application Support"))
+        #expect(!script.contains("parakeet_asr_helper"))
     }
 
     private func collectorConfiguration(
@@ -456,6 +505,7 @@ struct SoakResourceMetricsTests {
     private final class TestSoakMonotonicClock: SoakMonotonicClock {
         private(set) var currentTime: TimeInterval = 100
         private(set) var sleepDurations: [TimeInterval] = []
+        var wakeDelay: TimeInterval = 0
 
         func now() -> TimeInterval {
             currentTime
@@ -463,7 +513,7 @@ struct SoakResourceMetricsTests {
 
         func sleep(for seconds: TimeInterval) {
             sleepDurations.append(seconds)
-            currentTime += seconds
+            currentTime += seconds + wakeDelay
         }
 
         func advance(by seconds: TimeInterval) {

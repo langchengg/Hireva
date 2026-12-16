@@ -50,7 +50,9 @@ struct SoakResourceMetricsConfiguration: Equatable {
 
     let outputURL: URL
     let processName: String
+    let processExecutablePath: String?
     let helperProcessNames: Set<String>
+    let helperExecutablePaths: Set<String>
     let databaseURL: URL?
     let traceURL: URL?
     let lifecycleMetricsURL: URL?
@@ -66,7 +68,9 @@ struct SoakResourceMetricsConfiguration: Equatable {
     init(
         outputURL: URL,
         processName: String,
+        processExecutablePath: String? = nil,
         helperProcessNames: Set<String> = [],
+        helperExecutablePaths: Set<String> = [],
         databaseURL: URL? = nil,
         traceURL: URL? = nil,
         lifecycleMetricsURL: URL? = nil,
@@ -84,6 +88,13 @@ struct SoakResourceMetricsConfiguration: Equatable {
         }
         guard !processName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SoakResourceMetricsError.invalidConfiguration("Resource metrics process name must not be empty.")
+        }
+        if let processExecutablePath,
+           !processExecutablePath.hasPrefix("/") {
+            throw SoakResourceMetricsError.invalidConfiguration("Resource metrics process path must be absolute.")
+        }
+        guard helperExecutablePaths.allSatisfy({ $0.hasPrefix("/") }) else {
+            throw SoakResourceMetricsError.invalidConfiguration("Resource metrics helper paths must be absolute.")
         }
         guard Self.minimumIntervalSeconds...Self.maximumIntervalSeconds ~= intervalSeconds else {
             throw SoakResourceMetricsError.invalidConfiguration("Resource metrics interval must be between 5 and 10 seconds.")
@@ -110,7 +121,9 @@ struct SoakResourceMetricsConfiguration: Equatable {
 
         self.outputURL = outputURL
         self.processName = processName
+        self.processExecutablePath = processExecutablePath
         self.helperProcessNames = helperProcessNames
+        self.helperExecutablePaths = helperExecutablePaths
         self.databaseURL = databaseURL
         self.traceURL = traceURL
         self.lifecycleMetricsURL = lifecycleMetricsURL
@@ -131,6 +144,7 @@ struct SoakProcessRecord: Equatable {
     let cpuPercent: Double
     let residentBytes: UInt64
     let executableName: String
+    let executablePath: String?
 }
 
 enum SoakProcessListParser {
@@ -153,12 +167,14 @@ enum SoakProcessListParser {
             let multiplied = residentKiB.multipliedReportingOverflow(by: 1_024)
             residentBytes = multiplied.overflow ? UInt64.max : multiplied.partialValue
 
+            let command = String(fields[4])
             return SoakProcessRecord(
                 processID: processID,
                 parentProcessID: parentProcessID,
                 cpuPercent: cpuPercent,
                 residentBytes: residentBytes,
-                executableName: URL(fileURLWithPath: String(fields[4])).lastPathComponent
+                executableName: (command as NSString).lastPathComponent,
+                executablePath: command.hasPrefix("/") ? command : nil
             )
         }
     }
@@ -180,9 +196,13 @@ struct SoakProcessSnapshot: Equatable {
     static func make(
         records: [SoakProcessRecord],
         processName: String,
-        helperProcessNames: Set<String>
+        processExecutablePath: String? = nil,
+        helperProcessNames: Set<String>,
+        helperExecutablePaths: Set<String> = []
     ) -> SoakProcessSnapshot {
-        let appRecords = records.filter { $0.executableName == processName }
+        let appRecords = records.filter {
+            $0.executableName == processName && (processExecutablePath == nil || $0.executablePath == processExecutablePath)
+        }
         let appProcessIDs = Set(appRecords.map(\.processID))
         let ollamaRecords = records.filter { $0.executableName == "ollama" }
         let ollamaProcessIDs = Set(ollamaRecords.map(\.processID))
@@ -201,9 +221,11 @@ struct SoakProcessSnapshot: Equatable {
         }
 
         let helperRecords = records.filter { record in
-            !appProcessIDs.contains(record.processID) &&
-                !ollamaProcessIDs.contains(record.processID) &&
-                (descendantProcessIDs.contains(record.processID) || helperProcessNames.contains(record.executableName))
+            guard !appProcessIDs.contains(record.processID), !ollamaProcessIDs.contains(record.processID) else { return false }
+            if !helperExecutablePaths.isEmpty {
+                return record.executablePath.map(helperExecutablePaths.contains) ?? false
+            }
+            return descendantProcessIDs.contains(record.processID) || helperProcessNames.contains(record.executableName)
         }
 
         return SoakProcessSnapshot(
@@ -954,7 +976,11 @@ final class SoakResourceMetricsCollector {
             }
 
             let elapsed = max(0, clock.now() - startTime)
-            guard elapsed <= configuration.durationSeconds else { break }
+            // A scheduled endpoint counts even if sleep returns slightly late.
+            // Never count a full missed interval as an on-time sample.
+            guard elapsed <= configuration.durationSeconds ||
+                (nextSampleIndex == expectedSampleCount - 1 &&
+                 elapsed < Double(expectedSampleCount) * configuration.intervalSeconds) else { break }
             let processRecords: [SoakProcessRecord]
             let processCollectionSucceeded: Bool
             do {
@@ -976,7 +1002,9 @@ final class SoakResourceMetricsCollector {
             let processSnapshot = SoakProcessSnapshot.make(
                 records: processRecords,
                 processName: configuration.processName,
-                helperProcessNames: configuration.helperProcessNames
+                processExecutablePath: configuration.processExecutablePath,
+                helperProcessNames: configuration.helperProcessNames,
+                helperExecutablePaths: configuration.helperExecutablePaths
             )
             let databaseCounts: SoakDatabaseCounts
             do {
@@ -1081,11 +1109,13 @@ enum SoakResourceMetricsCLI {
 
       --duration SECONDS      Total sampling duration (one interval to 86400; default: 300)
       --interval SECONDS      Sampling interval from 5 through 10 (default: 5)
+      --process-path PATH     Additionally require this exact absolute executable path
       --database PATH         SQLite database to count in read-only mode
       --trace PATH            Runtime trace base file to measure by size only
       --lifecycle-metrics PATH
                               Bounded numeric capture lifecycle summary
       --helper-name NAME      Helper executable basename; may be repeated
+      --helper-path PATH      Only count these absolute helper paths, overriding names and ancestry
       --sqlite3 PATH          sqlite3 executable used for predefined count-only queries
       --max-bytes BYTES       Per-file CSV limit from 1024 through 67108864
       --max-files COUNT       Total active plus rotated CSV files from 1 through 10
@@ -1103,7 +1133,9 @@ enum SoakResourceMetricsCLI {
     static func parse(arguments: [String]) throws -> SoakResourceMetricsConfiguration {
         var outputURL: URL?
         var processName: String?
+        var processExecutablePath: String?
         var helperProcessNames = Set<String>()
+        var helperExecutablePaths = Set<String>()
         var databaseURL: URL?
         var traceURL: URL?
         var lifecycleMetricsURL: URL?
@@ -1128,6 +1160,10 @@ enum SoakResourceMetricsCLI {
                 outputURL = URL(fileURLWithPath: try value(after: option))
             case "--process-name":
                 processName = try value(after: option)
+            case "--process-path":
+                processExecutablePath = try value(after: option)
+            case "--helper-path":
+                helperExecutablePaths.insert(try value(after: option))
             case "--helper-name":
                 helperProcessNames.insert(try value(after: option))
             case "--database":
@@ -1175,7 +1211,9 @@ enum SoakResourceMetricsCLI {
         return try SoakResourceMetricsConfiguration(
             outputURL: outputURL,
             processName: processName,
+            processExecutablePath: processExecutablePath,
             helperProcessNames: helperProcessNames,
+            helperExecutablePaths: helperExecutablePaths,
             databaseURL: databaseURL,
             traceURL: traceURL,
             lifecycleMetricsURL: lifecycleMetricsURL,
