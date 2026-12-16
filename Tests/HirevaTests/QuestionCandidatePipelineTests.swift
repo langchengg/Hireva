@@ -7,6 +7,37 @@ import Testing
 @Suite(.serialized)
 struct QuestionCandidatePipelineTests {
     @Test(arguments: [
+        ("Um, ", "What evidence from your simulated manipulation pipeline best prepares you for this role?"),
+        ("Well, ", "What kind of feedback helps you learn?"),
+        ("Uh, ", "How did you verify that the recovery path preserved the current question?"),
+        ("", "What limitation in your ranking-model pipeline matters most for training reproducibility?"),
+        ("", "Compare pairwise and listwise ranking under the same evaluation constraint."),
+        ("", "Distinguish between authentication and authorization.")
+    ])
+    func spokenPrefixesAndComparisonRequestsPreserveTheSourceSpan(_ prefix: String, _ question: String) throws {
+        let source = prefix + question
+        let candidates = QuestionCandidatePipeline.extract(from: source)
+        let candidate = try #require(candidates.first)
+        #expect(candidates.count == 1)
+        #expect(candidate.text == question.trimmingCharacters(in: CharacterSet(charactersIn: ".")))
+        #expect(candidate.sourceStartUTF16 == (prefix as NSString).length)
+        #expect(candidate.sourceEndUTF16 == (source as NSString).length)
+        #expect(QuestionRuntimeAcceptanceGuard.acceptedCandidate(from: source).accepted)
+    }
+
+    @Test(arguments: [
+        "Compare the two approaches and", "Compare this approach with the",
+        "We compare pairwise and listwise ranking under one evaluation constraint.",
+        "Um, I think the evaluation protocol was consistent.",
+        "Well, the report explains what evidence was collected.",
+        "What limitation in your ranking model"
+    ])
+    func comparisonFragmentsAndNarrativesAreRejected(_ text: String) {
+        #expect(QuestionCandidatePipeline.extract(from: text).isEmpty)
+        #expect(!QuestionRuntimeAcceptanceGuard.acceptedCandidate(from: text).accepted)
+    }
+
+    @Test(arguments: [
         "What result would falsify your approach to model evaluation, and what baseline would you use?",
         "What metrics would you monitor, and what evidence can you provide?",
         "What evidence can you provide for the accuracy improvement?",

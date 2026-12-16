@@ -290,6 +290,7 @@ enum MultiQuestionSplitter {
             #"(?:^|(?<=[.!?]\s))(?:you|your|we|it|this|that|the)\b[^.!?\n]{3,180}(?:,\s*(?:right|correct)\s*\??|\s+(?:right|correct)\s*\?)\s*$"#
         ]
         let imperativeQuestionStarts = [
+            #"^(?:compare(?:\s+and\s+contrast)?|contrast|distinguish)\s+[^.!?\n]{1,120}\s+(?:and|with|to|from|versus)\s+(?!(?:the|an?|our|your|their)\s*[.!?]?\s*$)\w+"#,
             "\\btell\\s+me\\s+about\\b",
             "\\btell\\s+us\\s+about\\b",
             "\\btell\\s+(?:me|us)\\s+(?:how|what|why|which|where|when)\\b",
@@ -310,6 +311,7 @@ enum MultiQuestionSplitter {
             "\\bsuppose\\b"
         ]
         let whQuestionStarts = [
+            #"^what\s+(?:evidence|limitation|constraint|risk|result|baseline|trade-?off)\s+(?:[-a-z0-9'’]+\s+){0,12}(?:prepares|matters|supports|shows|demonstrates|limits|affects)\s+\w+"#,
             "\\bwhat\\s+(?:happened|happens)\\b",
             "^what\\s+(?:causes|caused|creates|created|prevents|prevented|affects|affected|attracts|attracted|motivates|motivated)\\b",
             "\\bwhat\\s+questions?\\s+(?:would|do|should|could)\\b",
@@ -385,9 +387,18 @@ enum MultiQuestionSplitter {
             range: NSRange(location: 0, length: (preceding as NSString).length))?.range(at: 1)
     }
 
+    private static let leadingFillers = try? NSRegularExpression(
+        pattern: #"^\s*(?:(?:um+|uh+|uhm+|erm+|hmm+|well|so)\b[\s,;:]+){1,3}"#,
+        options: [.caseInsensitive]
+    )
+
     private static func recognizedQuestionStarts(in source: String) -> [Int] {
         var starts = Set<Int>()
-        let range = NSRange(location: 0, length: (source as NSString).length)
+        // Anchor existing patterns after a short filled pause. Matching the
+        // original string keeps captured UTF-16 offsets relative to the input.
+        let fullRange = NSRange(location: 0, length: (source as NSString).length)
+        let start = leadingFillers?.firstMatch(in: source, range: fullRange)?.range.length ?? 0
+        let range = NSRange(location: start, length: fullRange.length - start)
         for regex in questionStartExpressions {
             for match in regex.matches(in: source, options: [], range: range) {
                 starts.insert(match.range.location)
