@@ -97,7 +97,12 @@ struct InterviewTaskDescriptor: Codable, Hashable {
             of: #"\byour (?:[a-z-]+\s+){0,6}(research|thesis|dissertation|paper|study|method|experiments|work)\b"#,
             options: .regularExpression
         ) != nil
-        if personalPossessive || chinesePersonal || ownedResearch { return true }
+        let pastWork = text.range(
+            of: #"\b(?:architecture|system|method|approach|tools?|solution) you (?:used|implemented|designed)\b"# +
+                #"|\bhow did you (?:convert|migrate|adapt|implement|design|build)\b|\bwhat did you learn from\b"#,
+            options: .regularExpression
+        ) != nil
+        if personalPossessive || chinesePersonal || ownedResearch || pastWork { return true }
         return ["your experience", "your project", "your background", "you built", "you worked", "tell me about yourself", "introduce yourself", "a time when you", "your contribution", "你曾", "你的项目", "你的经历", "个人贡献", "真实事件", "自我介绍"].contains(where: text.contains)
     }
 

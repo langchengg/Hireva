@@ -21,13 +21,25 @@ enum QuestionCompletenessGate {
             return true
         }
 
-        if isTailOnlyQuestion(lower) {
+        if isTailOnlyQuestion(lower) || hasDanglingAttributiveEnding(lower) {
             return true
         }
 
         if lower.hasPrefix("why do you want") {
-            let completions = ["join our team", "this role", "this company", "to work here", "to join us"]
-            return !completions.contains { lower.contains($0) }
+            let request = lower.trimmingCharacters(in: CharacterSet(charactersIn: ".?!,;: "))
+            if hasUnfinishedComplement(request) { return true }
+            if ["join our team", "this role", "this company", "to work here", "to join us"].contains(where: request.contains) {
+                return false
+            }
+            return request.range(of: #"^why do you want (?:to (?:join|work|apply|intern|collaborate) |(?:this|the|our|that) )\S+"#,
+                                 options: .regularExpression) == nil
+        }
+
+        if lower.hasPrefix("what kind of "),
+           lower.range(of: #"\bhelps? you\b"#, options: .regularExpression) != nil {
+            let request = lower.trimmingCharacters(in: CharacterSet(charactersIn: ".?!,;: "))
+            if hasUnfinishedComplement(request) ||
+                request.range(of: #"\bhelps? you(?: do)?$"#, options: .regularExpression) != nil { return true }
         }
 
         if lower.hasPrefix("if you had one more month to improve") {
@@ -35,10 +47,6 @@ enum QuestionCompletenessGate {
         }
 
         if hasDanglingEvidenceQuestionEnding(lower) {
-            return true
-        }
-
-        if hasDanglingAttributiveEnding(lower) {
             return true
         }
 
@@ -209,8 +217,20 @@ enum QuestionCompletenessGate {
             lower.contains("what would be the first thing")
     }
 
+    private static func hasUnfinishedComplement(_ request: String) -> Bool {
+        request.range(of: #"\s(?:a|an|the|this|that|our|your|for|with|on|in|at|as|to|after|before|from|and|or|because|my|about|of)$"#,
+                      options: .regularExpression) != nil
+    }
+
     private static func hasTemporalQuestionComplement(_ lower: String) -> Bool {
-        lower.contains(" how ") ||
+        let request = lower.trimmingCharacters(in: CharacterSet(charactersIn: ".?!,;: "))
+        // Direct availability questions need no trailing WH clause. A temporal
+        // preface such as "when you finish..." still needs its main question.
+        if request.range(of: #"^when (?:(?:can|could|will|would) you (?:start|begin|be available|be able to start)|are you available)\b"#,
+                         options: .regularExpression) != nil {
+            return !hasUnfinishedComplement(request)
+        }
+        return lower.contains(" how ") ||
             lower.contains(", how ") ||
             lower.contains(" what ") ||
             lower.contains(", what ") ||

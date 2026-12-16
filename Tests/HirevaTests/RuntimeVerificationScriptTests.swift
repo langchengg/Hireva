@@ -499,7 +499,15 @@ struct RuntimeVerificationScriptTests {
             to: scriptsDirectory.appendingPathComponent("reconcile_tests.sh")
         )
         try writeExecutable("#!/usr/bin/env bash\nexit 0\n", to: scriptsDirectory.appendingPathComponent("runtime_smoke.sh"))
-        try writeExecutable("#!/usr/bin/env bash\nexit 23\n", to: scriptDirectory.appendingPathComponent("build_and_run.sh"))
+        try writeExecutable(
+            """
+            #!/usr/bin/env bash
+            [[ "${HIREVA_BUILD_CONFIGURATION:-}" == "release" ]] || exit 24
+            [[ -z "${HIREVA_SWIFTPM_BUILD_PATH:-}" ]] || exit 25
+            exit 23
+            """,
+            to: scriptDirectory.appendingPathComponent("build_and_run.sh")
+        )
 
         let result = try runScript(
             at: scriptsDirectory.appendingPathComponent("verify_runtime_stability.sh"),
@@ -508,6 +516,7 @@ struct RuntimeVerificationScriptTests {
                 "HIREVA_ARTIFACT_ROOT": try managedArtifactRoot(in: sandbox),
                 "HIREVA_ARTIFACT_LOCK_FD": "",
                 "HIREVA_ARTIFACT_GROUP": "",
+                "HIREVA_BUILD_CONFIGURATION": "release",
                 "HIREVA_REAL_OLLAMA_SMOKE": "0",
                 "RUN_LOCAL_QWEN_EXTRACTION_TEST": "0",
                 "HIREVA_REAL_PARAKEET_STREAM_TEST": "0"]
@@ -519,6 +528,7 @@ struct RuntimeVerificationScriptTests {
         #expect(!result.output.contains("Reconciled Swift test"))
         #expect(result.output.contains("runtime_smoke: PASS"))
         #expect(result.output.contains("build_and_run build-only: FAIL"))
+        #expect(result.output.contains("exit: 23,"))
         #expect(result.output.contains("overall: FAIL"))
         #expect(!result.output.contains("overall: PASS"))
     }

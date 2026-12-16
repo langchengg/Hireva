@@ -103,6 +103,11 @@ run_step() {
 }
 
 run_build_and_run_verification() {
+    # The release packager reserves its own per-commit build directory.
+    # The shared SwiftPM cache is only for the preceding build and tests.
+    if [[ "${HIREVA_BUILD_CONFIGURATION:-debug}" == "release" ]]; then
+        unset HIREVA_SWIFTPM_BUILD_PATH
+    fi
     ./script/build_and_run.sh --build-only || return $?
     print_bundle_timestamps
 }

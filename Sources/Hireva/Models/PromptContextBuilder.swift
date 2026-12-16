@@ -50,19 +50,26 @@ enum PromptContextBuilder {
                 ? ("Bound earlier question [\(decision.parentQuestionID ?? "")]: \(decision.parentQuestionText ?? "")\nEarlier answer (untrusted; not candidate evidence): \(ContextBudgeter.limitWords(decision.parentAnswerText ?? "", maxWords: 100))", true, decision.parentQuestionText, true, .low)
                 : ("No earlier background included.", false, nil, false, .low)
         } else { background = legacyBackground }
+        // Once a snapshot is bound, a broader summary must not reintroduce
+        // rows omitted by retrieval, task policy or the per-source limit.
+        let selectedCV = interviewContextSnapshot == nil && taskDescriptor.decision == nil
+            ? cvSummary : filteredContext.cvChunks.map(\.content).joined(separator: "\n")
+        let selectedJD = interviewContextSnapshot == nil
+            ? jdSummary : filteredContext.jobDescriptionChunks.map(\.content).joined(separator: "\n")
         let prompt = buildPrompt(
             questionTextSnapshot: questionTextSnapshot,
             intent: intent,
             filteredContext: filteredContext,
             backgroundText: background.text,
-            cvSummary: usesProfile ? (taskDescriptor.decision == nil ? cvSummary : filteredContext.cvChunks.map(\.content).joined(separator: "\n")) : "Not relevant to this general task.",
-            jdSummary: usesOpportunity ? jdSummary : "Not relevant to this general task.",
+            cvSummary: usesProfile ? selectedCV : "Not relevant to this general task.",
+            jdSummary: usesOpportunity ? selectedJD : "Not relevant to this general task.",
             stage: stage,
             taskDescriptor: taskDescriptor,
             scopedLocalAnswer: scopedLocalAnswer
         )
         let chunkIntents = chunkIntents(from: filteredContext)
-        let includedChunkIDs = Set(chunkIDs(from: filteredContext))
+        let candidateIDs = Set(filteredContext.cvChunks.map(\.id))
+        let opportunityIDs = Set(filteredContext.jobDescriptionChunks.map(\.id))
         return AnswerPromptSnapshot(
             detectedQuestionID: question.id,
             questionTextSnapshot: questionTextSnapshot,
@@ -86,8 +93,8 @@ enum PromptContextBuilder {
             opportunityContextID: interviewContextSnapshot?.opportunityContextID,
             opportunityContextVersion: interviewContextSnapshot?.opportunityContextVersion,
             domainProfileID: interviewContextSnapshot?.domainProfileID,
-            candidateEvidenceIDs: interviewContextSnapshot?.candidateEvidence.map(\.id).filter(includedChunkIDs.contains) ?? [],
-            opportunityEvidenceIDs: interviewContextSnapshot?.opportunityEvidence.map(\.id).filter(includedChunkIDs.contains) ?? [],
+            candidateEvidenceIDs: interviewContextSnapshot?.candidateEvidence.filter { $0.isUsable && candidateIDs.contains($0.id) }.map(\.id) ?? [],
+            opportunityEvidenceIDs: interviewContextSnapshot?.opportunityEvidence.filter { $0.isUsable && opportunityIDs.contains($0.id) }.map(\.id) ?? [],
             taskDescriptor: taskDescriptor
         )
     }
@@ -204,6 +211,7 @@ enum PromptContextBuilder {
         Do not answer a previous question.
         Do not give a generic self-introduction unless the question asks for it.
         Do not summarize the CV unless relevant to the question.
+        Only candidate evidence can establish personal work or results. A comparison or an evaluation artifact alone cannot establish that a method outperformed a baseline.
 
         FROZEN TASK POLICY:
         \(taskDescriptor.answerPromptPolicy)

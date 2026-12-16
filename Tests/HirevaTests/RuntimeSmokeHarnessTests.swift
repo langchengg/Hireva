@@ -47,7 +47,7 @@ func makeHermeticContextBoundSession(
     let sourceID = "\(prefix)-synthetic-context"
     let candidateStatements = [
         "The synthetic candidate built an event-intake service connecting ingestion, validation, storage, notification, and recovery, converted a synthetic vendor event dataset into canonical records, and handled duplicate delivery with deterministic replay.",
-        "The synthetic candidate compared transformer and classifier approaches on a purpose-built synthetic dataset and documented the evaluation limits.",
+        "The synthetic candidate compared transformer and classifier approaches on a purpose-built synthetic dataset, compared autoregressive and transformer decoders, and documented the evaluation limits.",
         "The synthetic candidate diagnosed production delivery and response-latency failures with trace identifiers, per-stage timestamps, schema validation, staged fixes, and rollback verification.",
         "The synthetic candidate uses Swift, SQL, and HTTP APIs and wants a product-engineering role focused on reliable local-first systems."
     ]
@@ -156,8 +156,11 @@ func hermeticRuntimeAnswer(for prompt: String) -> String {
     if lower.contains("another month") || lower.contains("one more month") || lower.contains("change first") || lower.contains("improve first") || lower.contains("do differently") {
         return "My first priority for the event-intake service would be to improve production reliability by adding failure-case tests, instrumenting component handoffs, evaluating recovery behavior, and validating the result with staged traffic."
     }
+    if lower.contains("decoders") && lower.contains("transformer") {
+        return "I compared autoregressive and transformer decoders on the synthetic dataset. I learned to document evaluation limits before generalizing the comparison."
+    }
     if lower.contains("transformer") || lower.contains("classifier") || lower.contains("regression") {
-        return "I compared the transformer and classifier against the same synthetic holdout set, latency budget, and error categories; the classifier met the release constraint with fewer unsupported outputs, while the transformer remained a documented alternative."
+        return "I compared the transformer and classifier on a synthetic dataset and documented the evaluation limits. That comparison alone does not establish a winner."
     }
     if lower.contains("reporting service") && lower.contains("event-intake service") {
         return "The reporting service focused on deterministic batch summaries, whereas the event-intake service connected validation, storage, notification, and recovery for live requests; both taught me to make boundaries observable."
@@ -172,7 +175,7 @@ func hermeticRuntimeAnswer(for prompt: String) -> String {
         return "I would reproduce the confident classification failure, inspect its confidence threshold and original synthetic input trace, isolate labeling, feature, and distribution-shift conditions, then test the fix against positive and negative cases before retraining."
     }
     if lower.contains("noisy") || lower.contains("hardest technical challenge") || lower.contains("fragile") || lower.contains("duplicate delivery") {
-        return "I found that the hardest technical challenge was keeping ingestion, validation, storage, and notification consistent during duplicate or delayed deliveries. I diagnosed it with traces and deterministic replay; idempotency guards, tests, and recovery behavior reduced risk."
+        return "The hardest technical challenge was duplicate production delivery. I isolated the failure with trace identifiers and tested recovery with deterministic replay."
     }
     if lower.contains("walk me through") || lower.contains("event-intake project") || lower.contains("event-intake service") || lower.contains("demonstrates your system integration") {
         return "I built a synthetic event-intake service that connected ingestion, validation, storage, notification, and recovery. The deterministic replay passed end to end, and I learned to validate identifiers and schemas at every handoff."
@@ -222,7 +225,7 @@ func hermeticRuntimeSectionTokens(for prompt: String) -> [String] {
         "STRATEGY:\nDirect answer\n",
         "SAY_FIRST:\n\(answer)\n",
         "KEY_POINTS:\n",
-        "- \(answer.prefix(90))\n",
+        "- \(QuestionLanguageSupport.sentenceSlices(answer).first?.text ?? answer)\n",
         "- Keep the response grounded in the synthetic candidate evidence\n",
         "FOLLOW_UP_READY:\n",
         "- I can go deeper into implementation details.\n",

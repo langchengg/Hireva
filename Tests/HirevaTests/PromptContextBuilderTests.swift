@@ -196,6 +196,43 @@ struct PromptContextBuilderTests {
     }
 
     @Test
+    func frozenSummariesAndEvidenceIDsRespectSelectedSourceTypes() {
+        let question = makeQuestion("Explain the architecture of your project and your contribution.")
+        let candidate = ProfileEvidence(id: "collision", statement: "Unselected project", confidence: 1,
+            evidenceType: .project, explicitness: .explicit)
+        var target = candidate
+        target.id = "cv"
+        target.statement = "Unselected opportunity"
+        target.evidenceType = .responsibility
+        let frozen = InterviewContextSnapshot(id: "snapshot", sessionID: question.sessionID,
+            candidateProfileID: "profile", candidateProfileVersion: 1, opportunityContextID: "role",
+            opportunityContextVersion: 1, domainProfileID: "general", candidateEvidence: [candidate],
+            opportunityEvidence: [target], createdAt: Date())
+        let context = RetrievedContext(cvChunks: [chunk("cv", "Selected project architecture", .cv)],
+            jobDescriptionChunks: [chunk("collision", "Selected role", .jobDescription)])
+        let result = PromptContextBuilder.promptSnapshot(question: question, context: context, transcriptContext: "",
+            cvSummary: candidate.statement, jdSummary: target.statement, stage: .firstAnswer,
+            interviewContextSnapshot: frozen)
+        #expect(result.candidateEvidenceIDs.isEmpty)
+        #expect(result.opportunityEvidenceIDs.isEmpty)
+        #expect(!result.prompt.contains("Unselected"))
+        #expect(result.prompt.contains("Selected project architecture"))
+        #expect(result.prompt.contains("Selected role"))
+        #expect(result.prompt.contains("outperformed"))
+    }
+
+    @Test
+    func pastImplementationUsesEvidenceWhileHypotheticalDesignDoesNot() {
+        let past = InterviewTaskDescriptor(question: "Describe the service architecture you used for delivery.")
+        let design = InterviewTaskDescriptor(question: "How would the architecture change if you used a message bus?")
+        #expect(PromptContextBuilder.usesProfileContext(past))
+        #expect(!PromptContextBuilder.usesProfileContext(design))
+        #expect(PromptContextBuilder.usesProfileContext(.init(question: "How did you convert the dataset?")))
+        #expect(!PromptContextBuilder.usesProfileContext(.init(question: "How would you convert the dataset?")))
+        #expect(PromptContextBuilder.usesProfileContext(.init(question: "What did you learn from comparing decoders?")))
+    }
+
+    @Test
     func personalArchitectureQuestionRetainsCandidateEvidence() {
         let snapshot = PromptContextBuilder.promptSnapshot(
             question: makeQuestion("Explain the architecture of your project and your contribution."),

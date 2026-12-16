@@ -6,6 +6,36 @@ import Testing
 
 @Suite(.serialized)
 struct QuestionCandidatePipelineTests {
+    @Test(arguments: [
+        "Why do you want to work with Example Labs on this research internship?",
+        "Why do you want to join Example Labs?",
+        "Why do you want to pursue this role?",
+        "Why do you want to leave this company?",
+        "What kind of team environment and support help you do your best work?",
+        "What kind of feedback helps you learn?",
+        "When will you be available to start after completing your dissertation?",
+        "When can you start?",
+        "When are you available for an interview?"
+    ])
+    func completeRecruitingQuestionsReachGeneration(_ question: String) {
+        #expect(!QuestionCompletenessGate.isIncompleteFragment(question))
+        #expect(QuestionCandidatePipeline.extract(from: question).map(\.text) == [question])
+        #expect(QuestionRuntimeAcceptanceGuard.acceptedCandidate(from: question).accepted)
+    }
+
+    @Test(arguments: [
+        "Why do you want to join?", "Why do you want to work with?",
+        "Why do you want to work at the", "Why do you want to join our",
+        "When will you be?", "When can you start working on", "When you finish your project",
+        "What kind of support help you", "What kind of feedback helps you?",
+        "What kind of team and support help you do your", "What kind of support help you in",
+        "We discussed what kind of support help you learn."
+    ])
+    func recruitingFragmentsAndReportedSpeechStayRejected(_ text: String) {
+        #expect(QuestionCandidatePipeline.extract(from: text).isEmpty)
+        #expect(!QuestionRuntimeAcceptanceGuard.acceptedCandidate(from: text).accepted)
+    }
+
     @Test
     func scopedQuestionsPreserveMeaningAndOriginalUTF16Span() throws {
         let questions = [

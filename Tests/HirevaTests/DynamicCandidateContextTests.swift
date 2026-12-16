@@ -4,6 +4,104 @@ import Testing
 
 @Suite(.serialized)
 struct DynamicCandidateContextTests {
+    @Test(arguments: [
+        ("I established a statistically significant improvement after correcting the protocol.",
+         "I corrected the protocol and compared the results for statistical significance."),
+        ("I established a statistically significant improvement after correcting the protocol.",
+         "I established a significant improvement after correcting the protocol."),
+        ("I found that the new ranking method outperformed the baseline.",
+         "I found that the new ranking method never outperformed the baseline."),
+        ("I filtered candidate poses after recognition.", "I selected candidate poses after recognition."),
+        ("I proved the gain was real by identifying the apparent difference in the evaluation protocol.",
+         "The apparent difference came from the evaluation protocol rather than a genuine improvement."),
+        ("I found that the new ranking method outperformed the baseline.",
+         "I found a protocol issue when comparing the new ranking method to the baseline."),
+        ("I expected the change to help because the original baseline lacked error handling.",
+         "I compared error handling in the original baseline and the new implementation."),
+        ("I developed a ranking method that filters candidate poses after object recognition.",
+         "I developed a ranking method that selects a candidate pose after object recognition."),
+        ("My ranking approach improves selection by filtering candidate poses.",
+         "My ranking approach selects a candidate pose."),
+        ("This approach helped me distinguish genuine model improvements.",
+         "The evaluation compared different approaches to measuring model improvements."),
+        ("We are developing agents for inventory reconciliation.",
+         "I compared agents for inventory reconciliation in a benchmark.")
+    ])
+    func relatedEvidenceDoesNotEstablishAResultOrMechanism(_ claim: String, _ related: String) {
+        func validate(_ statement: String) -> AnswerGroundingDecision {
+            AnswerClaimValidator().validate(answer: claim,
+                candidateEvidence: [SyntheticContextFixtures.evidence(statement, type: .project)],
+                opportunityEvidence: [SyntheticContextFixtures.evidence(claim, type: .responsibility)],
+                domainKnowledge: [])
+        }
+        #expect(validate(related).unsupportedClaims == [claim])
+        #expect(validate(claim).supportingCandidateEvidenceIDs.count == 1)
+    }
+
+    @Test(arguments: [
+        "I would test whether the new method outperforms the baseline.",
+        "I would test whether my new method outperforms the baseline.",
+        "If we are developing an inventory service, I would clarify the requirements first.",
+        "This approach filters candidates before scoring them.",
+        "I would check whether the apparent gain was real."
+    ])
+    func genericMethodsAndPlansDoNotRequirePastResults(_ answer: String) {
+        #expect(AnswerClaimValidator().validate(answer: answer, candidateEvidence: [],
+            opportunityEvidence: [], domainKnowledge: []).unsupportedClaims.isEmpty)
+    }
+
+    @Test
+    func actionAndLimitationSurviveThePromptBudgetTogether() {
+        let statements = [
+            "Before this role I studied software engineering.",
+            "I read about production deployment.",
+            "My staging system differs from a production deployment.",
+            "I operated an isolated staging service.",
+            "I have not operated a customer production system."
+        ]
+        let rows = statements.enumerated().map {
+            SyntheticContextFixtures.evidence($0.element, type: .experience, source: "scope-\($0.offset)")
+        }
+        let snapshot = InterviewContextSnapshot(id: "scope", sessionID: "session", candidateProfileID: "profile",
+            candidateProfileVersion: 1, opportunityContextID: nil, opportunityContextVersion: nil,
+            domainProfileID: "general", candidateEvidence: rows, opportunityEvidence: [], createdAt: Date())
+        let question = "Have you operated a production system before?"
+        let context = DynamicInterviewContextEngine().retrieveContext(question: question, snapshot: snapshot)
+        let selected = QuestionIntentPromptPolicy.filterContext(context.context,
+            intent: QuestionIntentPromptPolicy.intent(for: question))
+        #expect(Set([rows[3].id, rows[4].id]).isSubset(of: selected.cvChunks.map(\.id)))
+    }
+
+    @Test
+    func explicitProjectAndDissertationStaySeparateWithoutSplittingBroadQuestions() {
+        let project = SyntheticContextFixtures.evidence("Compared the RiverMap project with its baseline.", type: .project)
+        let thesis = SyntheticContextFixtures.evidence("My dissertation investigated data quality.", type: .project)
+        let problem = SyntheticContextFixtures.evidence("Detected a protocol issue during evaluation.", type: .achievement)
+        let fix = SyntheticContextFixtures.evidence("Corrected the protocol for paired evaluation.", type: .achievement)
+        let rejected = SyntheticContextFixtures.evidence("RiverMap evaluation", type: .project, explicitness: .userRejected)
+        var profile = SyntheticContextFixtures.backendProfile()
+        profile.projects = [project, thesis, rejected]
+        profile.achievements = [problem, fix]
+        let snapshot = InterviewContextSnapshot(id: "scope", sessionID: "session", candidateProfileID: profile.id,
+            candidateProfileVersion: 1, opportunityContextID: nil, opportunityContextVersion: nil,
+            domainProfileID: "general", candidateEvidence: profile.projects + profile.achievements,
+            opportunityEvidence: [], createdAt: Date())
+        let engine = DynamicInterviewContextEngine()
+        for (question, evidence) in [
+            ("Why did you expect RiverMap to improve on the baseline?", project),
+            ("Explain how your rivermap project worked.", project),
+            ("What data quality problem did your dissertation address?", thesis)
+        ] {
+            #expect(engine.retrieveContext(question: question, snapshot: snapshot).candidateEvidenceIDs == [evidence.id])
+            #expect(engine.retrieveCandidateEvidence(question: question, profile: profile, opportunity: nil).map(\.id) == [evidence.id])
+        }
+        let comparison = engine.retrieveContext(question: "Compare RiverMap with your dissertation.", snapshot: snapshot)
+        #expect(Set([project.id, thesis.id]).isSubset(of: comparison.candidateEvidenceIDs))
+        let broad = engine.retrieveContext(question: "How did you fix the evaluation problem?", snapshot: snapshot)
+        #expect(Set([problem.id, fix.id]).isSubset(of: broad.candidateEvidenceIDs))
+        #expect(!broad.candidateEvidenceIDs.contains(rejected.id))
+    }
+
     @Test
     func syntheticProfileFixturesArePackagedAndDomainDistinct() throws {
         let names = [

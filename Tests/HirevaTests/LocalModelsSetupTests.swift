@@ -652,6 +652,41 @@ struct LocalModelsSetupTests {
     }
 
     @Test @MainActor
+    func localQwenCannotUseAnotherProjectsResultOnAnyAttempt() async throws {
+        let app = try AppState(database: AppDatabase(inMemory: true))
+        let otherResult = "I reduced delivery latency by 42 percent on the ShoreLine project by batching requests."
+        let session = try makeContextBoundLocalQwenSession(appState: app, domain: .softwareEngineering,
+            evidenceStatements: ["I built the RiverMap project to route delivery requests.", otherResult])
+        let question = localQwenQuestion(id: "project-scope", sessionID: session.id,
+            text: "Could you walk me through your RiverMap project?")
+        try app.suggestionRepository.saveDetectedQuestion(question)
+        app.activateGeneration(question: question, generationID: "scope-generation", triggerPath: .autoDetect,
+            requestStart: Date(), source: .systemAudio, speaker: .interviewer)
+        let provider = MockLocalLLMProvider(tokens: [
+            "I built the RiverMap project to route delivery requests. I reduced delivery latency by 42 percent by batching requests."
+        ])
+        let id = try #require(session.contextSnapshotID)
+        let snapshot = try #require(try app.interviewContextRepository.snapshot(id: id))
+        do {
+            _ = try await app.finishWithLocalQwenAnswer(question: question, session: session,
+                transcript: question.questionText, context: RetrievedContext(cvChunks: [], jobDescriptionChunks: []),
+                retrievedChunks: [], cvSummary: otherResult, jdSummary: "", generationID: "scope-generation",
+                cardID: "scope-card", requestStart: Date(), triggerPath: .autoDetect, source: .systemAudio,
+                speaker: .interviewer, localProvider: provider, fallbackReason: nil, interviewContextSnapshot: snapshot)
+            Issue.record("An unselected project's metric reached publication")
+        } catch let error as LocalQwenGenerationError {
+            #expect(error.diagnostic == "unsupported_personal_claim")
+        }
+        #expect(provider.requests.count >= 3)
+        for request in provider.requests {
+            #expect(request.prompt.contains("route delivery requests"))
+            #expect(!request.prompt.contains("ShoreLine"))
+            #expect(!request.prompt.contains("42 percent"))
+        }
+        #expect(app.currentSuggestion?.id != "scope-card")
+    }
+
+    @Test @MainActor
     func phdLocalQwenPromptExcludesUnrelatedJobDescriptionEvidence() async throws {
         let appState = try AppState(database: AppDatabase(inMemory: true))
         appState.interviewContextMode = .phdRobotics

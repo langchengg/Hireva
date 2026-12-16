@@ -84,12 +84,6 @@ extension AppState {
         }
         let localPromptContext = SnapshotBoundContextPolicy.retrievedContext(snapshot: interviewContextSnapshot,
             snapshotContext: snapshotContext?.context, legacyContext: context)
-        let localCVSummary = interviewContextSnapshot.map {
-            $0.candidateEvidence.filter(\.isUsable).map(\.statementForPrompt).joined(separator: "\n")
-        } ?? cvSummary
-        let localJDSummary = interviewContextSnapshot.map {
-            $0.opportunityEvidence.filter(\.isUsable).map(\.statement).joined(separator: "\n")
-        } ?? jdSummary
         let localTask = question.taskDescriptor ?? InterviewTaskDescriptor(question: question.questionText)
         let selectedCandidateIDs = Set(QuestionIntentPromptPolicy.filterContext(localPromptContext,
             intent: QuestionIntentPromptPolicy.intent(for: question.questionText)).cvChunks.map(\.id))
@@ -104,8 +98,8 @@ extension AppState {
             question: question,
             context: localPromptContext,
             transcriptContext: RealtimePromptBudgeter.limitTranscript(transcript),
-            cvSummary: localCVSummary,
-            jdSummary: localJDSummary,
+            cvSummary: cvSummary,
+            jdSummary: jdSummary,
             stage: .firstAnswer,
             interviewContextSnapshot: interviewContextSnapshot,
             scopedLocalAnswer: scopedAnswer
@@ -201,6 +195,14 @@ extension AppState {
             scopedAnswer: scopedAnswer
         )
 
+        // Validate every attempt against the same evidence the model received.
+        // Keep the original immutable snapshot for session identity and audit.
+        let validationSnapshot = interviewContextSnapshot.map { snapshot in
+            var selected = snapshot
+            selected.candidateEvidence = snapshot.candidateEvidence.filter { promptSnapshot.candidateEvidenceIDs.contains($0.id) }
+            selected.opportunityEvidence = snapshot.opportunityEvidence.filter { promptSnapshot.opportunityEvidenceIDs.contains($0.id) }
+            return selected
+        }
         var firstContentRecorded = false
         var firstProviderTokenMS: Int?
         let cleanedAnswer: String
@@ -212,7 +214,7 @@ extension AppState {
                 provider: localProvider, retryDelayProvider: delayProvider,
                 validateAnswer: { answer in
                     LocalQwenAnswerValidationResult.validate(answer, question: question,
-                        interviewContextSnapshot: interviewContextSnapshot)
+                        interviewContextSnapshot: validationSnapshot)
                 },
                 onToken: { [weak self] tokenIdentity, token in
                     guard let self else { return false }
@@ -326,10 +328,7 @@ extension AppState {
 
         let elapsed = elapsedMS(since: requestStart)
         let isFallback = fallbackReason != nil
-        let selectedEvidenceIDs = Set(promptSnapshot.candidateEvidenceIDs)
-        let fallbackKeyPoints = interviewContextSnapshot?.candidateEvidence
-            .filter { selectedEvidenceIDs.contains($0.id) }
-            .map(\.statement) ?? []
+        let fallbackKeyPoints = validationSnapshot?.candidateEvidence.map(\.statement) ?? []
         var card = SuggestionCard(
             id: cardID,
             sessionID: session.id,

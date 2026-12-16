@@ -90,6 +90,8 @@ Session, question, generation, and context-snapshot identities prevent an older 
 
 Candidate evidence and opportunity evidence are modeled separately. Validation guards against unsupported personal claims, turning job requirements or future plans into past experience, cross-profile context bleed, and unaligned answers.
 
+For local Qwen answers, the initial request and retries use the candidate evidence selected for the current question. For example, a result from a separate project cannot justify a metric when that project was excluded from the prompt. Project matching and claim checks use text patterns and can miss paraphrases. Review the cited sources before relying on a comparison or reported improvement.
+
 ## Features
 
 - **🎙️ System and microphone capture** — ScreenCaptureKit and AVFoundation support **Microphone Only**, **System Audio Only**, and **Microphone + System Audio** modes.
@@ -402,6 +404,8 @@ For an isolated acceptance bundle, use the fixed verification slot. A running or
 HIREVA_VERIFICATION_BUNDLE=1 HIREVA_BUILD_CONFIGURATION=release HIREVA_SIGNING_MODE=adhoc ./script/build_and_run.sh --build-only
 HIREVA_VERIFICATION_BUNDLE=1 python3 script/artifact_lifecycle.py paths
 ```
+
+To include the full Swift suite and runtime smoke tests in that verification run, use `HIREVA_VERIFICATION_BUNDLE=1 HIREVA_BUILD_CONFIGURATION=release HIREVA_SIGNING_MODE=adhoc ./scripts/verify_runtime_stability.sh`. The tests use the managed SwiftPM cache. Release packaging reserves a separate build directory for the commit.
 
 This builds and verifies the bundle without launching it. GUI verification requires a validated synthetic scenario and external app-support/output directories; invalid explicit verification configuration fails before production startup migration. Valid verification uses in-memory credentials and its own preference suite. The normal product identifiers and credential backend remain unchanged.
 

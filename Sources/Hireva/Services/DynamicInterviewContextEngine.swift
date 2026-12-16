@@ -129,6 +129,11 @@ struct AnswerClaimValidator {
                 && definitionPredicate(clause) != nil
         }
         let completedDefinition = definitionPredicate(sentence, personalActionOnly: true) != nil
+        if !hypotheticalAssetState,
+           let event = request.range(of: Self.personalEvent, options: .regularExpression),
+           !uncertainPastEventPrefix(request[..<event.lowerBound]) {
+            return true
+        }
         let completedExperienceVerb = completedConfirmation || completedFocus || completedDefinition || pastObservationPredicate(sentence) != nil || causalOwnedDefinition || [
             " built ", " developed ", " implemented ", " led ", " owned ", " managed ",
             " worked ", " used ", " designed ", " delivered ", " improved ", " reduced ",
@@ -214,6 +219,20 @@ struct AnswerClaimValidator {
         } else if let definition = definitionPredicate(claim) {
             if definitionPredicate(evidence) != definition { return false }
         } else if negated(evidence) != negated(claim) { return false }
+        // Overlap with a comparison, a role description or a selection step
+        // does not establish a result, ongoing work or a filtering mechanism.
+        for pattern in Self.specificPredicates {
+            guard let stated = claim.range(of: pattern, options: .regularExpression),
+                  !uncertainPastEventPrefix(claim[..<stated.lowerBound]) else { continue }
+            guard let supported = evidence.range(of: pattern, options: .regularExpression),
+                  !uncertainPastEventPrefix(evidence[..<supported.lowerBound]) else { return false }
+            // "Found" can be affirmative even when the result itself is negative.
+            func denied(_ prefix: Substring) -> Bool {
+                prefix.range(of: #"\b(?:not|no|never|without|didn['’]t|rather than)\s+(?:(?:a|an|any|actually|significantly)\s+)?$"#,
+                             options: .regularExpression) != nil
+            }
+            if denied(claim[..<stated.lowerBound]) != denied(evidence[..<supported.lowerBound]) { return false }
+        }
         let simulation = ["simulation", "simulated", "仿真"].contains(where: evidence.contains)
         let realTerms = ["production", "real robot", "hardware", "实机", "生产部署"]
         if simulation && !realTerms.contains(where: evidence.contains) && realTerms.contains(where: claim.contains) { return false }
@@ -233,6 +252,24 @@ struct AnswerClaimValidator {
         }
         return true
     }
+
+    private static let ongoingWork = #"\b(?:i am|we are|i['’]m|we['’]re) (?:currently )?(?:developing|building|implementing)\b"#
+    private static let personalEvent = ongoingWork +
+        #"|\b(?:helped|enabled) (?:me|us)\b"# +
+        #"|\b(?:i|we) (?:proved|established|outperformed|filtered|compared)\b"# +
+        #"|\b(?:my|our) (?:[\w-]+ ){0,4}(?:improves|outperforms|outperformed|filters)\b"# +
+        #"|\b(?:i|we) [^.!?]{1,120}\bbaseline (?:lacked|lacks|failed to)\b"#
+    private static let specificPredicates = [
+        #"\boutperform(?:ed|s)\b"#,
+        #"\bstatistically significant\b"#,
+        #"\b(?:statistically )?significant (?:performance )?(?:gain|improvement)s?\b"#,
+        #"\b(?:improves|significantly improved)\b"#,
+        #"\b(?:gain|improvement) (?:was|is) (?:real|genuine)\b"#,
+        #"\bbaseline (?:lacked|lacks|failed to)\b"#,
+        #"\b(?:filters|filtering|filtered)\b"#,
+        #"\b(?:helped|enabled) (?:me|us)\b"#,
+        ongoingWork
+    ]
 
     private func definitionPredicate(_ text: String, personalActionOnly: Bool = false) -> Bool? {
         let text = text.lowercased()
@@ -400,10 +437,13 @@ struct DynamicInterviewContextEngine {
     ) -> [ProfileEvidence] {
         let questionTokens = meaningfulTokens(question)
         let opportunityTokens = Set((opportunity?.allEvidence ?? []).flatMap { meaningfulTokens($0.statement) })
-        return profile.allEvidence
-            .filter { isEligible($0.evidenceType, for: question) }
+        let eligible = profile.allEvidence.filter { isEligible($0.evidenceType, for: question) }
+        let action = requestedAction(in: question)
+        return projectEvidence(eligible, for: question)
             .map { evidence in
-                var score = Double(meaningfulTokens(evidence.statement).intersection(questionTokens.union(opportunityTokens)).count * 4)
+                let tokens = meaningfulTokens(evidence.statement)
+                var score = Double(tokens.intersection(questionTokens.union(opportunityTokens)).count * 4)
+                if let action, tokens.contains(action) { score += 3 }
                 score += typePriority(evidence.evidenceType, question: question)
                 score += evidence.confidence
                 return (evidence, score)
@@ -423,11 +463,12 @@ struct DynamicInterviewContextEngine {
         maxOpportunityEvidence: Int = 3
     ) -> SnapshotRetrievedContext {
         let questionTokens = meaningfulTokens(question)
-        let opportunityTokens = Set(snapshot.opportunityEvidence.flatMap { meaningfulTokens($0.statement) })
+        let opportunityTokens = Set(snapshot.opportunityEvidence.filter(\.isUsable).flatMap { meaningfulTokens($0.statement) })
         let candidate = rankedEvidence(
-            snapshot.candidateEvidence,
+            projectEvidence(snapshot.candidateEvidence.filter(\.isUsable), for: question),
             questionTokens: questionTokens,
             relatedTokens: opportunityTokens,
+            action: requestedAction(in: question),
             question: question
         ).prefix(maxCandidateEvidence).map(\.0)
         let opportunity = rankedEvidence(
@@ -505,15 +546,48 @@ struct DynamicInterviewContextEngine {
         return "My answer is grounded in this selected-profile evidence: \(candidateText)."
     }
 
+    /// Avoid filling unused retrieval slots with a different project's results.
+    /// Only narrow on an explicit, unambiguous anchor in the available evidence.
+    private func projectEvidence(_ evidence: [ProfileEvidence], for question: String) -> [ProfileEvidence] {
+        let words = Set(TextChunker.tokenize(question))
+        guard words.isDisjoint(with: ["compare", "between", "versus", "both", "projects"]) else { return evidence }
+        var anchors = words.intersection(["dissertation", "thesis"])
+        if !words.isDisjoint(with: ["project", "baseline"]) {
+            // Read spelling from the source, since ASR may lowercase the name.
+            for item in evidence where item.evidenceType == .project {
+                for word in item.statement.components(separatedBy: CharacterSet.alphanumerics.inverted)
+                    where word.count >= 5 && word.first?.isUppercase == true && words.contains(word.lowercased())
+                        && word.range(of: "[a-z][A-Z]", options: .regularExpression) != nil {
+                    anchors.insert(word.lowercased())
+                }
+            }
+        }
+        guard anchors.count == 1, let anchor = anchors.first else { return evidence }
+        let matches = evidence.filter { TextChunker.tokenize($0.statement).contains(anchor) }
+        return matches.contains(where: { $0.evidenceType == .project }) ? matches : evidence
+    }
+
+    // A matching action breaks ties with incidental words like "before".
+    // Keep both a documented limitation and the work the candidate did do.
+    private func requestedAction(in question: String) -> String? {
+        let tokens = TextChunker.tokenize(question)
+        guard tokens.starts(with: ["have", "you"]),
+              let verb = tokens.dropFirst(2).drop(while: { $0 == "ever" || $0 == "previously" }).first,
+              verb.hasSuffix("ed") else { return nil }
+        return verb
+    }
+
     private func rankedEvidence(
         _ evidence: [ProfileEvidence],
         questionTokens: Set<String>,
         relatedTokens: Set<String>,
+        action: String? = nil,
         question: String
     ) -> [(ProfileEvidence, Double)] {
         evidence.filter(\.isUsable).map { item in
             let tokens = meaningfulTokens(item.statement)
             var score = Double(tokens.intersection(questionTokens).count * 5)
+            if let action, tokens.contains(action) { score += 3 }
             score += Double(tokens.intersection(relatedTokens).count * 2)
             score += typePriority(item.evidenceType, question: question)
             score += item.confidence
