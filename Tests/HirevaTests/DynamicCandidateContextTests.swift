@@ -5,6 +5,26 @@ import Testing
 @Suite(.serialized)
 struct DynamicCandidateContextTests {
     @Test(arguments: [
+        ("I deployed the service to production.", "I developed the service in a sandbox."),
+        ("I deployed the service to production.", "I deployed the service to staging."),
+        ("I deployed the service to production.", "I studied how to deploy the service to production."),
+        ("I deployed the service to production and generated revenue.", "I deployed the service to production."),
+        ("I ran the pipeline in production.", "I ran the pipeline in tests."),
+        ("I ran the pipeline in production.", "I reviewed the pipeline for production readiness."),
+        ("This allowed us to deploy the pipeline.", "I tested the pipeline."),
+        ("I managed a large engineering team.", "Managed model inference benchmarks."),
+        ("I controlled the production rollout.", "I reviewed the production rollout."),
+        ("I managed a team of engineers.", "I worked on managed APIs with a team of engineers."),
+        ("I trained the foundation model from scratch.", "Trained a task-specific classifier."),
+        ("I trained the foundation model from scratch.", "I trained the foundation model using existing weights."),
+        ("I have one million users.", "I have one thousand users."),
+        ("I have one million users.", "I have two million users."),
+        ("I have one million production users.", "Production users tested my prototype."),
+        ("I deployed the pipeline to one million production users and generated revenue.",
+         "Deployed the pipeline to production users and generated revenue."),
+        ("I served 5 million users.", "I served 5 users."),
+        ("I served 5 million users.", "I served 5 pilots with 2 million users."),
+        ("I reduced latency by 15%.", "I reduced latency by 15 milliseconds."),
         ("I established a statistically significant improvement after correcting the protocol.",
          "I corrected the protocol and compared the results for statistical significance."),
         ("I established a statistically significant improvement after correcting the protocol.",
@@ -43,11 +63,31 @@ struct DynamicCandidateContextTests {
         "I would test whether my new method outperforms the baseline.",
         "If we are developing an inventory service, I would clarify the requirements first.",
         "This approach filters candidates before scoring them.",
-        "I would check whether the apparent gain was real."
+        "I would check whether the apparent gain was real.",
+        "I would compare managed APIs with a local solution.",
+        "I would run controlled pilots before deployment.",
+        "This approach allowed them to deploy the pipeline to one million users.",
+        "I need to clarify the production requirements.",
+        "I would deploy the service to production after validation."
     ])
     func genericMethodsAndPlansDoNotRequirePastResults(_ answer: String) {
         #expect(AnswerClaimValidator().validate(answer: answer, candidateEvidence: [],
             opportunityEvidence: [], domainKnowledge: []).unsupportedClaims.isEmpty)
+    }
+
+    @Test
+    func documentedDeploymentAndMetricsRemainSupported() {
+        for (answer, source) in [
+            ("I deployed the pipeline to a production pilot and generated revenue.",
+             "Deployed the pipeline to a small production pilot and generated pilot revenue."),
+            ("I reduced latency by 15.5%.", "Reduced latency by 15.5 percent."),
+            ("I managed a team of six engineers.", "Led a team of six engineers.")
+        ] {
+            let result = AnswerClaimValidator().validate(answer: answer,
+                candidateEvidence: [SyntheticContextFixtures.evidence(source, type: .project)],
+                opportunityEvidence: [], domainKnowledge: [])
+            #expect(result.supportingCandidateEvidenceIDs.count == 1, Comment(rawValue: answer))
+        }
     }
 
     @Test

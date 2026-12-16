@@ -287,7 +287,7 @@ enum MultiQuestionSplitter {
             "\\bwas\\s+it\\b",
             "\\bwere\\s+you\\b",
             "\\bwill\\s+you\\b",
-            "\\byou\\s+have\\b.{0,140}\\b(?:right|correct)\\b"
+            #"(?:^|(?<=[.!?]\s))(?:you|your|we|it|this|that|the)\b[^.!?\n]{3,180}(?:,\s*(?:right|correct)\s*\??|\s+(?:right|correct)\s*\?)\s*$"#
         ]
         let imperativeQuestionStarts = [
             "\\btell\\s+me\\s+about\\b",
@@ -315,6 +315,7 @@ enum MultiQuestionSplitter {
             "\\bwhat\\s+questions?\\s+(?:would|do|should|could)\\b",
             "\\bwhat\\s+(?:did|does|do|was|were|would|could|should|made|makes)\\b",
             "^what\\s+(?:is|are)\\b",
+            #"^what\s+(?:[-a-z0-9'’]+\s+){1,8}can\s+you\b"#,
             #"^what\s+kind\s+of\s+(?:[-a-z0-9'’]+\s+){1,12}helps?\s+you\s+[-a-z0-9'’]+"#,
             "^what\\s+(?:[-a-z0-9'’]+\\s+){1,7}[a-z]{3,}(?:s|ed)\\s+(?:how|why|what|which|who|where|when|your|you|the|this|that|a|an)\\b",
             "\\bwhat\\s+(?!(?:is|are)\\b)(?:[-a-z0-9'’]+\\s+){1,5}(?:did|does|do|was|were|would|could|should|created|caused|needed|mattered|failed)\\b",
@@ -607,33 +608,22 @@ enum MultiQuestionSplitter {
         if current.hasPrefix("were you involved with"), current.split(whereSeparator: \.isWhitespace).count <= 5 {
             return true
         }
-        let whPrefixes = ["what ", "which ", "how ", "why ", "where ", "when ", "who "]
         let auxiliaryTails = [
-            "would you ", "could you ", "should you ",
+            "would you ", "could you ", "should you ", "can you ",
             "did you ", "do you ", "does ", "was ", "were ", "is ", "are "
         ]
-        let previousWords = Set(previous.split(whereSeparator: \.isWhitespace).map(String.init))
-        let finiteQuestionVerbs: Set<String> = [
+        let finiteQuestionVerbs: Set<Substring> = [
             "am", "is", "are", "was", "were",
             "do", "does", "did", "have", "has", "had",
             "can", "could", "will", "would", "should"
         ]
         guard auxiliaryTails.contains(where: current.hasPrefix) else { return false }
-        if whPrefixes.contains(where: previous.hasPrefix) {
-            return previousWords.isDisjoint(with: finiteQuestionVerbs)
-        }
-
-        // A temporal or conversational preface can precede the WH phrase,
-        // e.g. "Before you finish, which signal would you investigate?".
-        // The auxiliary is still part of that same question, not a new one.
-        let whMarkers = [" what ", " which ", " how ", " why ", " where ", " when ", " who "]
-        guard let marker = whMarkers
-            .compactMap({ previous.range(of: $0)?.lowerBound })
-            .max()
-        else { return false }
-        let whPhrase = String(previous[marker...]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let whWords = Set(whPhrase.split(whereSeparator: \.isWhitespace).map(String.init))
-        return whWords.isDisjoint(with: finiteQuestionVerbs)
+        // In "... and what baseline would you use?", only the final WH
+        // phrase determines whether the auxiliary starts a new question.
+        let whWords: Set<Substring> = ["what", "which", "how", "why", "where", "when", "who"]
+        let words = previous.split(whereSeparator: \.isWhitespace)
+        guard let marker = words.lastIndex(where: whWords.contains) else { return false }
+        return finiteQuestionVerbs.isDisjoint(with: words[marker...])
     }
 
     private static func antecedentAlreadyContainsQuestionComplement(_ clause: String) -> Bool {

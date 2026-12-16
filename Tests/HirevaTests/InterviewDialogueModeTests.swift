@@ -86,6 +86,21 @@ struct InterviewDialogueModeTests {
     }
 
     @Test
+    func systemAudioChecksAreLogisticsWhileSubstantiveAudioQuestionsStillTrigger() {
+        let state = DialogueRuntimeState.initial(for: .auto)
+        for text in ["Can you hear me?", "Can you hear me clearly?", "Can everyone hear me?",
+                     "Can you hear us?", "Is my audio clear?", "Is the audio clear?"] {
+            let decision = decide(systemQuestion(text), state: state)
+            #expect(!decision.shouldEvaluateQuestion)
+            #expect(decision.decision == .suppressLogistics)
+        }
+        for text in ["Can you explain how you would isolate an audio route failure?",
+                     "Can you hear me clearly when the echo cancellation fails?"] {
+            #expect(decide(systemQuestion(text), state: state).shouldEvaluateQuestion)
+        }
+    }
+
+    @Test
     func presentationSuppressesCandidateSpeech() {
         let state = DialogueRuntimeState.initial(for: .presentation)
         let decision = decide(

@@ -135,9 +135,9 @@ struct AnswerClaimValidator {
             return true
         }
         let completedExperienceVerb = completedConfirmation || completedFocus || completedDefinition || pastObservationPredicate(sentence) != nil || causalOwnedDefinition || [
-            " built ", " developed ", " implemented ", " led ", " owned ", " managed ",
+            " built ", " developed ", " implemented ", " led ", " owned ",
             " worked ", " used ", " designed ", " delivered ", " improved ", " reduced ",
-            " completed ", " published ", " studied ", " controlled ", " operated ", " trained ",
+            " completed ", " published ", " studied ", " operated ", " trained ",
             " evaluated ", " validated ", " tested ", " integrated ", " contributed ", " achieved ",
             " demonstrated ", " observed ", " encountered ", " experienced ", " resolved ", " handled ",
             " won ", " wrote ", " received ", " earned ", " obtained ", " secured ", " patented "
@@ -255,7 +255,9 @@ struct AnswerClaimValidator {
 
     private static let ongoingWork = #"\b(?:i am|we are|i['’]m|we['’]re) (?:currently )?(?:developing|building|implementing)\b"#
     private static let personalEvent = ongoingWork +
-        #"|\b(?:helped|enabled) (?:me|us)\b"# +
+        #"|\b(?:helped|enabled|allowed) (?:me|us)\b"# +
+        #"|\b(?:i|we|you|(?:my|our) team|the candidate)(?:['’]ve)?\s+(?:(?:have|has|had|not|never|already|also|[a-z]+ly)\s+){0,4}(?:managed|controlled|deployed|shipped|launched|ran|served|reached|supervised|generated revenue)\b"# +
+        #"|\b(?:i|we) (?:have|had) (?:[\d,.]+|[a-z]+)(?: (?:hundred|thousand|million|billion))? (?:active |paying |production )?(?:users|customers|clients|subscribers)\b"# +
         #"|\b(?:i|we) (?:proved|established|outperformed|filtered|compared)\b"# +
         #"|\b(?:my|our) (?:[\w-]+ ){0,4}(?:improves|outperforms|outperformed|filters)\b"# +
         #"|\b(?:i|we) [^.!?]{1,120}\bbaseline (?:lacked|lacks|failed to)\b"#
@@ -267,7 +269,16 @@ struct AnswerClaimValidator {
         #"\b(?:gain|improvement) (?:was|is) (?:real|genuine)\b"#,
         #"\bbaseline (?:lacked|lacks|failed to)\b"#,
         #"\b(?:filters|filtering|filtered)\b"#,
-        #"\b(?:helped|enabled) (?:me|us)\b"#,
+        #"\b(?:helped|enabled|allowed) (?:me|us)\b"#,
+        #"\b(?:deployed|shipped|launched)\b"#,
+        #"\b(?:deploy|deployed|shipped|launched)\b"#,
+        #"\bproduction\b"#,
+        #"\brevenue\b"#,
+        #"\b(?:ran|operated)\b"#,
+        #"\bcontrolled\b"#,
+        #"\b(?:managed|led|supervised)\s+(?:(?!(?:with|by|for|of|in|on|at|from)\b)[\w-]+\s+){0,4}(?:teams?|engineers?|developers?|people)\b"#,
+        #"\bfoundation models?\b"#,
+        #"\bfrom scratch\b"#,
         ongoingWork
     ]
 
@@ -292,8 +303,14 @@ struct AnswerClaimValidator {
         return Set(TextChunker.tokenize(text).filter { $0.count > 2 && !stopWords.contains($0) && Int($0) == nil })
     }
 
+    // Bind the scale to its quantity. "5 million" cannot be justified by
+    // "5 users", or by a different number of millions elsewhere in the text.
+    private static let quantity = #/(?:\d+(?:[.,]\d+)*|\b(?:one|two|three|four|five|six|seven|eight|nine|ten)(?=\s+(?:hundred|thousand|million|billion|percent)\b))(?:\s*(?:%|(?:hundred|thousand|million|billion|percent)\b))?/#
+
     private func numericTokens(_ text: String) -> Set<String> {
-        Set(text.components(separatedBy: CharacterSet.decimalDigits.inverted).filter { !$0.isEmpty })
+        Set(text.lowercased().matches(of: Self.quantity).map {
+            $0.output.replacingOccurrences(of: "percent", with: "%").filter { !$0.isWhitespace }
+        })
     }
 }
 

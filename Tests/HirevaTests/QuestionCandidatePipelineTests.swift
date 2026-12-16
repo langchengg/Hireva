@@ -7,6 +7,23 @@ import Testing
 @Suite(.serialized)
 struct QuestionCandidatePipelineTests {
     @Test(arguments: [
+        "What result would falsify your approach to model evaluation, and what baseline would you use?",
+        "What metrics would you monitor, and what evidence can you provide?",
+        "What evidence can you provide for the accuracy improvement?",
+        "You deployed the service to production, correct?",
+        "You have tested the backup system, right?"
+    ])
+    func compoundQuestionsAndConfirmationTagsStayIntact(_ question: String) {
+        #expect(QuestionCandidatePipeline.extract(from: question).map(\.text) == [question])
+        #expect(QuestionRuntimeAcceptanceGuard.acceptedCandidate(from: question).accepted)
+    }
+
+    @Test(arguments: ["You have the right tools.", "You have selected the correct model.", "Your result was correct."])
+    func adjectivesDoNotTriggerConfirmationQuestions(_ statement: String) {
+        #expect(QuestionCandidatePipeline.extract(from: statement).isEmpty)
+    }
+
+    @Test(arguments: [
         "Why do you want to work with Example Labs on this research internship?",
         "Why do you want to join Example Labs?",
         "Why do you want to pursue this role?",
