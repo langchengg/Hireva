@@ -279,8 +279,11 @@ if [[ ! -d "$GRDB_RESOURCE_BUNDLE_BUILD" ]] || \
     exit 1
 fi
 if /usr/bin/strings -a "$BUILD_BINARY" | /usr/bin/grep -F 'GRDB_GRDB.bundle' >/dev/null; then
-    echo "[build] ERROR: linked code uses GRDB's SwiftPM Bundle.module accessor; the resource bundle cannot be relocated into a standard macOS app layout." >&2
-    exit 1
+    if [[ "$BUILD_CONFIGURATION" != "debug" || -n "$REQUESTED_PREBUILT_BINARY" ]] ||
+       ! /bin/bash "$ROOT_DIR/script/runtime/verify_debug_grdb_accessor.sh" "$BUILD_PRODUCTS_DIR"; then
+        echo "[build] ERROR: cannot rule out use of GRDB's SwiftPM Bundle.module accessor; the resource bundle cannot be relocated into a standard macOS app layout." >&2
+        exit 1
+    fi
 fi
 
 # --- Assemble .app bundle ---

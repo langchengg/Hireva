@@ -546,6 +546,42 @@ struct ReleaseToolingTests {
     }
 
     @Test
+    func debugBundleCheckRejectsLiveIndirectAndInlinedGRDBLookups() throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appendingPathComponent("hireva link inputs \(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let list = root.appendingPathComponent("Hireva.product/Objects.LinkFileList")
+        let accessor = root.appendingPathComponent("GRDB.build/resource_bundle_accessor.swift.o")
+        for file in [list, accessor] {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+        let script = repositoryRoot.appendingPathComponent("script/runtime/verify_debug_grdb_accessor.sh")
+        let source = root.appendingPathComponent("input.c")
+        let client = root.appendingPathComponent("client.o")
+        let binary = root.appendingPathComponent("Hireva")
+        let getter = "$sSo8NSBundleC4GRDBE6moduleABvgZ"
+        try Data("const char *\(getter)(void) { return \"GRDB_GRDB.bundle\"; }\n".utf8).write(to: source)
+        try compileC(source, output: accessor, extraArguments: ["-c"])
+        try Data("\(accessor.path)\n\(client.path)\n".utf8).write(to: list)
+
+        for (body, allowed) in [
+            ("int main(void) { return 0; }", true),
+            ("int main(void) { return \(getter)()[0]; }", false),
+            ("const char *(*ptr)(void) = \(getter); int main(void) { return ptr()[0]; }", false),
+            ("const char *marker = \"GRDB_GRDB.bundle\"; int main(void) { return marker[0]; }", false)
+        ] {
+            try Data("extern const char *\(getter)(void);\n\(body)\n".utf8).write(to: source)
+            try compileC(source, output: client, extraArguments: ["-c"])
+            try compileC(client, output: binary, extraArguments: [accessor.path])
+            let result = try runScript(script, arguments: [root.path])
+            #expect((result.status == 0) == allowed, "Unexpected verdict for \(body) \(result.output)")
+        }
+        try Data("\(accessor.path)\n\(root.path)/missing.o\n".utf8).write(to: list)
+        let missing = try runScript(script, arguments: [root.path])
+        #expect(missing.status != 0)
+    }
+
+    @Test
     func runtimePathSanitizerRequiresTheReviewedExactReplacementCount() throws {
         let sandbox = FileManager.default.temporaryDirectory
             .appendingPathComponent("hireva runtime path sanitizer \(UUID().uuidString)", isDirectory: true)
