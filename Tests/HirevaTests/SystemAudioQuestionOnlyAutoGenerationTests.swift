@@ -473,7 +473,7 @@ private final class QuestionOnlyLLMClient: LLMClientProtocol, @unchecked Sendabl
             return "The synthetic candidate is comfortable with Python, C++, and SQL after using them to build and debug ingestion, routing, and persistence pipelines."
         }
         if lower.contains("why do you want to join our team") {
-            return "For this synthetic candidate, I want to join this team because the role matches sample experience building dependable deployed services and aligns with my goal to deepen production reliability work."
+            return "I want to join this team because the product-engineering role fits my goal of building reliable local-first systems. I built an event-intake service connecting ingestion, validation, storage, notification, and recovery."
         }
         if lower.contains("what would you change first") || lower.contains("another month") {
             return "With another month, I would first strengthen production-like evaluation and recovery tests around ingestion, routing, and persistence failures."
